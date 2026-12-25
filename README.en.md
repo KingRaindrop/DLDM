@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>A lightweight, multi-threaded download manager for Windows 11</strong><br>
-  支持多线程下载、断点续传和可选的浏览器接管。
+  Paste a direct link or send a download from Chrome or Edge. Resume transfers, track individual segments and set per-file speed limits.
 </p>
 
 <p align="center">
@@ -22,37 +22,45 @@
 
 <p align="center"><sub>Captured in the DLDM interface with sample tasks. Speeds and progress are illustrative.</sub></p>
 
-## Start with a link
+## Download and resume
 
-Press **Ctrl + N** and paste a direct HTTP or HTTPS link. Open a download to see which parts have reached the disk or set a speed limit for that file.
+Press **Ctrl + N** and paste a direct HTTP or HTTPS link. Click a download in the queue to see which segments are on disk, how many requests are active and whether you can resume it.
 
-- **Parallel downloads.** When the server supports range requests, DLDM splits the file into segments, reuses connections and adapts concurrency as the transfer progresses. Each download supports up to 16 parallel requests.
-- **Resume after a break.** DLDM checks saved ranges before resuming. If a link expires, supply a replacement and DLDM will check that it points to the same file. You get a warning before pausing a transfer that cannot resume.
-- **Download in the background.** Choose **Minimize to tray** when closing the window. DLDM releases the desktop interface while transfers continue. Click the tray icon to return.
-- **Proxies and history.** Use your system proxy or configure SOCKS5. Press **Ctrl + F** to search by name or source. Clear one or more history entries without removing the downloaded files.
+- **Parallel transfers.** When the server supports range requests, DLDM downloads segments in parallel, reuses connections and adjusts the number of active requests up to 16 per file.
+- **Resume interrupted downloads.** DLDM checks saved segments before fetching the missing parts. It warns you before you pause a transfer that cannot resume.
+- **Replace an expired link.** For a paused or failed download that supports resuming, choose **Replace download link** and paste a new link to the same file. DLDM resumes if the checks pass.
+- **Limit one download.** Enter `2048` in the **Speed limit (KiB/s)** field and select **Save speed limit** to cap that file at 2 MiB/s. Enter `0` to remove the limit.
 
-| Inspect each segment | Choose your language and colors |
+| Segment progress and speed limits | Chrome and Edge integration |
 | :---: | :---: |
-| [![Segment map and active requests](docs/images/segments-en-dark.png)](docs/images/segments-en-dark.png) | [![Language, appearance and 16 accent colors](docs/images/colors-en-light.png)](docs/images/colors-en-light.png) |
+| [![Saved segments, active requests and the speed limit for a download](docs/images/segments-en-dark.png)](docs/images/segments-en-dark.png) | [![Enable Chrome or Edge separately in Browser integration](docs/images/browser-en-light.png)](docs/images/browser-en-light.png) |
 
 ## Send downloads from your browser
 
-Chrome and Edge integration is off by default. Choose **Right-click only**, **Ask every time** or **Use rules** to decide which downloads go to DLDM.
+Browser integration is off by default. Once you enable the extension, right-click a link and select **Download with DLDM**. You can also choose **Ask every time** or **Use rules**. For example, you can send only ZIP files of at least 100 MiB from a specific domain to DLDM.
+
+The extension does not read browser cookies. Keep downloads that require a signed-in session in your browser. Plain HTTP links still require confirmation when rules are active.
 
 <details>
-<summary><strong>Show setup steps and screenshot</strong></summary>
+<summary><strong>How to connect Chrome or Edge</strong></summary>
 
 1. In DLDM, open **Browser integration**, enable the browser you use and select **Open extension folder**.
 2. Visit `chrome://extensions/` or `edge://extensions/`. Enable **Developer mode**, choose **Load unpacked** and select the `chromium` folder next to the desktop executable.
 3. In the extension options, select **Test connection** and choose how to handle downloads.
 
-<img src="docs/images/browser-en-light.png" width="720" alt="Browser integration with Chrome and Edge disabled by default">
-
-The extension does not read browser cookies. Keep downloads that require a signed-in session in your browser. Plain HTTP links always require confirmation.
-
 </details>
 
-## Download and verify
+## Manage downloads and files
+
+| Feature | How to use it |
+| --- | --- |
+| Background downloads | Close the window during a transfer and choose **Minimize to tray**. DLDM unloads the desktop interface while downloads continue. Click the tray icon to return. |
+| Queue and history | Press **Ctrl + F** to search by file name or source domain. Clear individual records or several at once without deleting the files. |
+| Proxies | Use the Windows system proxy or configure and test SOCKS5 in **Download defaults**. You can also choose a proxy for an individual download when you create it. |
+| Disk space | When the file size is known, DLDM checks available space on the destination drive. If space runs low, free up space and resume the paused download. |
+| File verification | Enter the publisher’s SHA-256 checksum when adding a download to verify it automatically on completion. You can also right-click a completed download and choose **Scan with Microsoft Defender**. |
+
+## Download and verify DLDM
 
 Choose the Windows x64 application under **Assets** on the Releases page. For a portable setup, extract the full archive to a writable folder and launch `DldmDesktop.exe`. Before upgrading, pause active transfers and exit DLDM from the tray.
 
@@ -60,6 +68,6 @@ The current release uses a self-signed test certificate. Windows may show an unk
 
 ## Source and licenses
 
-DLDM combines a [C++ download engine](src/core), [HTTP and proxy support](src/network), a [Flutter desktop interface](src/desktop) and a [Manifest V3 extension](extensions). The Material 3 interface offers English and Simplified Chinese, light and dark modes and 16 accent colors.
+DLDM combines a [C++ download engine](src/core), [HTTP and proxy support](src/network), a [Flutter desktop interface](src/desktop) and a [Manifest V3 extension](extensions).
 
 [Build and test](docs/BUILD.md) · [Browser extension](extensions/README.md) · [Third-party notices](THIRD_PARTY.md)
