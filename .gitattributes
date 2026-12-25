@@ -1,0 +1,5 @@
+* text=auto
+*.png binary
+*.ico binary
+LICENSE/* -text
+src/desktop/pubspec.lock text eol=lf

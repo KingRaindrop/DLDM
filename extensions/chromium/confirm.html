@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="promptTitle"></title>
+  <link rel="stylesheet" href="theme.css">
+  <script type="module" src="confirm.js"></script>
+</head>
+<body>
+  <main class="prompt" hidden>
+    <h1 data-i18n="chooseMode"></h1>
+    <p id="warning" class="error" hidden></p>
+    <section>
+      <strong id="filename" dir="auto"></strong>
+      <p id="source"></p>
+    </section>
+    <p id="clock"></p>
+    <footer>
+      <button id="browser" class="tonal" data-i18n="useBrowser"></button>
+      <button id="accept" disabled data-i18n="useApp"></button>
+    </footer>
+  </main>
+</body>
+</html>

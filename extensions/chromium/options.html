@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="pageTitle"></title>
+  <link rel="stylesheet" href="theme.css">
+  <script type="module" src="options.js"></script>
+</head>
+<body>
+  <main hidden>
+    <header>
+      <svg width="48" height="48" viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="16" fill="currentColor"/>
+        <path d="M24 10v18m-8-8 8 8 8-8M13 31v3a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2v-3"
+              stroke="var(--on-primary)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      </svg>
+      <div><strong title="Direct Link Download Manager">DLDM</strong><h1 data-i18n="settings"></h1></div>
+      <label class="language">
+        <span data-i18n="language"></span>
+        <select id="language">
+          <option value="auto" data-i18n="followBrowser"></option>
+        </select>
+      </label>
+    </header>
+    <section>
+      <div class="row">
+        <h2 id="color-title" data-i18n="accentLabel"></h2>
+        <span id="color-name"></span>
+      </div>
+      <div id="swatches" role="radiogroup" aria-labelledby="color-title"></div>
+    </section>
+    <section class="row">
+      <div>
+        <h2 data-i18n="desktopApp"></h2>
+        <p id="connection" role="status" data-i18n="testHelp"></p>
+      </div>
+      <button id="ping" type="button" class="tonal" data-i18n="test"></button>
+    </section>
+    <section id="pending" hidden>
+      <h2 data-i18n="pending"></h2>
+      <p data-i18n="pendingHelp"></p>
+      <div id="records"></div>
+    </section>
+    <form id="preferences">
+      <section>
+        <h2 id="modeTitle" data-i18n="chooseMode"></h2>
+        <div role="radiogroup" aria-labelledby="modeTitle">
+          <label class="mode">
+            <input type="radio" name="mode" value="off">
+            <span><span data-i18n="off"></span><small data-i18n="offHelp"></small></span>
+          </label>
+          <label class="mode">
+            <input type="radio" name="mode" value="manual" checked>
+            <span><span data-i18n="manual"></span><small data-i18n="manualHelp"></small></span>
+          </label>
+          <label class="mode">
+            <input type="radio" name="mode" value="ask">
+            <span><span data-i18n="ask"></span><small data-i18n="askHelp"></small></span>
+          </label>
+          <label class="mode">
+            <input type="radio" name="mode" value="auto">
+            <span><span data-i18n="auto"></span><small data-i18n="autoHelp"></small></span>
+          </label>
+        </div>
+        <p data-i18n="httpHelp"></p>
+        <p id="disclosure" hidden data-i18n="disclosure"></p>
+      </section>
+      <section id="rules" hidden>
+        <h2 data-i18n="rules"></h2>
+        <p data-i18n="rulesHelp"></p>
+        <div id="automatic" hidden>
+          <label class="field"><span data-i18n="allow"></span>
+            <input name="allow" placeholder="downloads.example.com" maxlength="2048" spellcheck="false">
+          </label>
+          <label class="field"><span data-i18n="types"></span>
+            <input name="types" placeholder="zip, 7z, iso" maxlength="512" spellcheck="false">
+          </label>
+          <label class="field"><span data-i18n="minMiB"></span>
+            <input type="number" name="minMiB" min="0" max="1000000" step="1" value="10">
+          </label>
+        </div>
+        <label class="field"><span data-i18n="block"></span>
+          <input name="block" placeholder="private.example.com" maxlength="2048" spellcheck="false">
+        </label>
+      </section>
+      <footer class="row">
+        <span id="result" role="status"></span>
+        <button id="save" type="submit" data-i18n="save"></button>
+      </footer>
+    </form>
+  </main>
+</body>
+</html>

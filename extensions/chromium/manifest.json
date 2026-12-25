@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "default_locale": "en",
+  "version": "0.1.1",
+  "description": "__MSG_description__",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw8KFRdmpHjjqseGBtPnCFbfYNHoc5OMHUwh5aNKcinhbIinS6apnNWC0G6Hl/cG6gjNPb9slsnsiH8Dz72g6zS+8MiTdOYJ/UnjZZ/Jr5hnZrTtQHs6vgA2BTaHVKd62rNVNL+pnfVJC8hPmgBSr14eMfzGat2avZG90aN7umz7ucQt7lZqVG0iH3NI+z7fkV0/zK8ThkyI+QkILptuvIOEKftogVr+up60f/Xy4AdvhjVn9tg7zJiKO/UBjMEaPMSS4ewXpgNCMRylBxsibaBphDBbprwVq5nhDvNukq/pLfBEh3j+j09A/RovymesIWQsc9u7YPlHaBClNquQVQwIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": ["contextMenus", "storage", "nativeMessaging", "alarms"],
+  "optional_permissions": ["downloads"],
+  "action": { "default_title": "__MSG_actionTitle__" },
+  "options_page": "options.html",
+  "background": { "service_worker": "worker.js", "type": "module" }
+}

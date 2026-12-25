@@ -1,0 +1,448 @@
+{
+  "@@locale": "en",
+  "languageName": "English",
+  "settings": "Settings",
+  "language": "Language",
+  "followSystem": "Follow system",
+  "theme": "Appearance",
+  "light": "Light",
+  "dark": "Dark",
+  "saveLanguageError": "Could not save your language preference. Check write access to your user folder.",
+  "trayTip": "Click to open downloads",
+  "trayRestoreError": "Could not open downloads. Check the DLDM installation folder and try again. Background downloads will continue.",
+  "trayDenied": "Windows blocked the tray icon. Extract the entire ZIP to a regular user folder and try again. This window will stay open.",
+  "trayFailed": "Could not start the tray app. Check that DldmTray.exe is in the app folder. This window will stay open.",
+  "allDownloads": "All downloads",
+  "issues": "Failed & canceled",
+  "activeCount": "{count} active",
+  "pausedCount": "{count} paused",
+  "retryMessage": "Restarting will discard the downloaded data.",
+  "cancelMessage": "You won’t be able to resume this download after canceling.",
+  "back": "Back",
+  "browsers": "Browsers",
+  "runningTitle": "Downloads in progress",
+  "runningMessage": "Minimize to the system tray to keep downloading. If you pause a download that cannot resume, it may have to restart from the beginning.",
+  "pauseExit": "Pause and exit",
+  "toTray": "Minimize to tray",
+  "pauseFailed": "Some downloads are still active. This window will stay open.",
+  "closeFailed": "Could not close the window.",
+  "scanWait": "Wait for the Defender scan to finish before minimizing to the tray.",
+  "retryTitle": "Restart download?",
+  "cancelTitle": "Cancel download?",
+  "confirmCancel": "Cancel download",
+  "search": "Search",
+  "searchHint": "Search by file or source",
+  "clear": "Clear",
+  "refreshTip": "Refresh downloads  (F5)",
+  "refresh": "Refresh",
+  "noActive": "No active downloads",
+  "pauseAll": "Pause all",
+  "resumeAll": "Resume all",
+  "firstPage": "First page",
+  "prevPage": "Previous page",
+  "nextPage": "Next page",
+  "lastPage": "Last page",
+  "scanEmpty": "File not found. Make sure it is still in the download folder.",
+  "scanComplete": "Defender finished scanning. Review Protection history in Windows Security.",
+  "scanAttention": "The scan failed or a threat needs attention. Review Protection history in Windows Security.",
+  "scanMissing": "File not found or invalid path. Make sure the file has not moved.",
+  "scanUnavailable": "Microsoft Defender is not running or unavailable. Check Windows Security.",
+  "scanBusy": "Defender is already scanning. Try again later.",
+  "scanCanceled": "Defender scan canceled.",
+  "scanDenied": "You do not have permission to start a Defender scan.",
+  "scanFailed": "Scan failed. Check the status of Defender in Windows Security.",
+  "rowDetails": "Download details",
+  "rowOpenLocation": "Open containing folder",
+  "rowScanning": "Scanning with Defender",
+  "rowScan": "Scan with Microsoft Defender",
+  "rowPause": "Pause",
+  "rowResume": "Resume",
+  "rowRetry": "Restart download",
+  "rowOpenFolder": "Open folder",
+  "rowConnections": "{count, plural, =1{1 connection} other{{count} connections}}",
+  "@rowConnections": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rowRemaining": "{duration} left",
+  "@rowRemaining": {
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "rowMore": "More actions",
+  "rowSpeedLimit": "Speed limit",
+  "rowCancel": "Cancel download",
+  "rowNoMatches": "No matching downloads",
+  "rowCategoryEmpty": "No downloads in this category",
+  "rowFirstDownload": "Start your first download",
+  "rowSearchHint": "Try a different file name or domain.",
+  "rowCategoryHint": "See your other downloads in All downloads.",
+  "rowFirstHint": "Paste a link below or send a download from your browser.",
+  "rowPasteLink": "Paste a download link",
+  "rowDownloadOptions": "Download options",
+  "rowClearSearch": "Clear search",
+  "rowViewAll": "View all downloads",
+  "statusQueued": "Queued",
+  "statusConnecting": "Connecting",
+  "statusRunning": "Downloading",
+  "statusPaused": "Paused",
+  "statusCompleted": "Completed",
+  "statusCanceled": "Canceled",
+  "statusFailed": "Failed",
+  "statusUnknown": "Unknown",
+  "unknownSize": "Unknown size",
+  "etaHours": "{hours} hr {minutes} min",
+  "etaMinutes": "{minutes} min {seconds} sec",
+  "etaSeconds": "{seconds} sec",
+  "errorSameExe": "The app and the download engine have the same name. Check the installation folder.",
+  "errorSingleProxy": "You can only set a SOCKS5 proxy when adding a single download.",
+  "errorTimeout": "The download engine timed out. Refresh to check the download status.",
+  "errorEngineStart": "Could not start the download engine. Check for dldm.exe in the app folder.",
+  "errorReadQueue": "Could not read the download queue. Check the engine version and refresh.",
+  "errorPartial": "The partial file is missing. Choose “Restart download”.",
+  "errorWorker": "Not enough system resources to start the download. Try again later.",
+  "errorProxy": "Check the SOCKS5 address, port and sign-in details.",
+  "errorReadProxy": "Could not read the saved SOCKS5 settings. Add the download again.",
+  "errorProxyAuth": "SOCKS5 authentication failed. Check your proxy username and password.",
+  "errorProxyConnect": "Could not connect to the SOCKS5 proxy. Check the proxy service, address and port.",
+  "errorProxyTls": "TLS verification failed over SOCKS5. Check the download site’s certificate.",
+  "errorProxyRequest": "Download via SOCKS5 failed. Check the proxy and the download site.",
+  "errorUrl": "Enter a valid HTTP or HTTPS link without a username or password.",
+  "errorName": "Invalid file name. Choose another name.",
+  "errorFolder": "The folder does not exist. Choose another folder.",
+  "errorLongPath": "Choose a shorter path on a local drive.",
+  "errorDigest": "Enter a SHA-256 checksum with 64 hexadecimal digits.",
+  "errorChanged": "The download status has changed. Refresh and try again.",
+  "errorDisk": "Not enough disk space. Free up space and resume.",
+  "errorMismatch": "The SHA-256 checksum did not match. Restart the download.",
+  "errorRanges": "The source file changed or the server cannot resume downloads. Restart the download.",
+  "errorResource": "The file has changed. Add the download again.",
+  "errorNtfs": "Could not save the Internet zone mark. Choose an NTFS drive.",
+  "errorExists": "A file with that name already exists. Choose another name.",
+  "errorDatabase": "Could not open the download queue. Check access to your user folder.",
+  "errorGeneric": "Could not complete the operation. Check the link and save location, then try again.",
+  "errorHttp": "The server returned HTTP {code}. Check the link or try again later.",
+  "errorNetwork": "Check your network connection (WinHTTP {code}).",
+  "errorWindows": "Check your access permissions (Windows {code}).",
+  "dialogRateInvalid": "Enter a whole number from 0 to 100000000.",
+  "dialogFolderError": "Could not open the folder picker. Enter the path manually.",
+  "dialogHttpTitle": "Unencrypted HTTP download",
+  "dialogHttpMessage": "When you download from {host}, others on the network may see the link and file contents or change the file. Use an HTTPS link if available.",
+  "dialogContinue": "Continue download",
+  "dialogCancel": "Cancel",
+  "dialogNewDownload": "New download",
+  "dialogLink": "Download link",
+  "dialogLinkInvalid": "Enter a valid HTTP or HTTPS file link.",
+  "dialogSaveTo": "Save to",
+  "dialogDefaultFolder": "Default downloads folder",
+  "dialogChooseFolder": "Choose folder",
+  "dialogFilename": "File name (optional)",
+  "dialogOriginalName": "Use the original file name",
+  "dialogFilenameInvalid": "Remove paths and characters reserved by Windows.",
+  "dialogAdvanced": "Advanced options",
+  "dialogAdvancedSummary": "Adaptive concurrency · Max {segments} · {proxy}",
+  "dialogMaxRequests": "Max parallel requests",
+  "dialogRate": "Speed limit (KiB/s)",
+  "dialogUnlimited": "0 for unlimited",
+  "dialogProxy": "Download proxy",
+  "dialogSystem": "System",
+  "dialogHash": "SHA-256 (optional)",
+  "dialogHashInvalid": "Enter a 64-digit hexadecimal SHA-256 hash.",
+  "dialogStart": "Start download",
+  "dialogCredentialsRequired": "Enter both the username and password, or leave both blank.",
+  "dialogControlCharacters": "Remove control characters.",
+  "dialogCredentialLength": "Use at most 255 UTF-8 bytes.",
+  "dialogSystemHelp": "Uses the Windows proxy settings. If FlClash is using the system proxy or TUN mode, you can usually leave these settings as they are.",
+  "dialogServer": "Server address",
+  "dialogServerInvalid": "Enter only an IP address or host name.",
+  "dialogPort": "Port",
+  "dialogPortInvalid": "Use 1–65535",
+  "dialogUsername": "Username (optional)",
+  "dialogPassword": "Password (optional)",
+  "dialogProxyWarning": "Applies only to this download. SOCKS5 does not encrypt traffic and may send your username and password in plain text. Use a trusted proxy.",
+  "dialogApply": "Apply",
+  "dialogDetails": "Download details",
+  "dialogStatus": "Status",
+  "dialogSource": "Source",
+  "dialogLocation": "Save location",
+  "dialogResume": "Resume support",
+  "dialogSupported": "Supported",
+  "dialogUnconfirmed": "Unconfirmed",
+  "dialogParallelLimits": "Requested {requested}   /   Available {segments}",
+  "dialogConcurrency": "Concurrency",
+  "dialogParallelStats": "Current {current}   ·   Target {target}   ·   Peak {peak}",
+  "dialogSegments": "Segmentation",
+  "dialogSegmentStats": "Requests {requests}   ·   Splits {splits}   ·   Backoffs {backoffs}",
+  "dialogOpenFolder": "Open containing folder",
+  "dialogRetry": "Restart download",
+  "dialogCancelDownload": "Cancel download",
+  "dialogClose": "Close",
+  "dialogSaveRate": "Save speed limit",
+  "dialogBrowserUpdateError": "Could not update the browser status.",
+  "dialogBrowserSettingsError": "Could not change browser integration settings.",
+  "dialogBrowserTitle": "Browser integration",
+  "dialogBrowserHelp": "Register the native messaging host for your Windows account so browser extensions can send downloads to DLDM.",
+  "dialogRegistered": "Host registered",
+  "dialogNotRegistered": "Not registered",
+  "dialogIntegrationSetup": "Choose how to send downloads to DLDM",
+  "dialogExtensionSetup": "On the browser’s Extensions page, turn on Developer mode. Click “Load unpacked” and select the chromium folder inside the DLDM folder.",
+  "dialogExtensionOptions": "Open the DLDM extension and test the connection. By default, you send links from the right-click menu. You can also have DLDM ask each time, take over downloads using rules, or turn integration off.",
+  "dialogExtensionFolder": "Open extension folder",
+  "dialogDone": "Done",
+  "nativeChooseFolder": "Choose a download folder",
+  "nativeSelectFolder": "Select Folder",
+  "nativeWindowsError": "Windows couldn't complete this action. Check the folder and its permissions.",
+  "nativeInvalidLabels": "Invalid language setting.",
+  "nativeInvalidPath": "Invalid download path.",
+  "nativeOpenFolderError": "Couldn't open the folder. Check that it still exists.",
+  "nativeInvalidBrowserAction": "Choose a browser and whether to register or unregister the host.",
+  "nativeInvalidStatus": "Invalid download status.",
+  "nativeCloseError": "Couldn't close the window. Try again.",
+  "nativeHostPathTooLong": "The installation path is too long. Move DLDM to a shorter path.",
+  "nativeHostConflict": "This browser uses another copy of DLDM. Unregister the host from that copy first.",
+  "nativeHostVerificationError": "Couldn't verify the browser host registration for this user. No changes were made.",
+  "nativeHostUnregisterError": "Couldn't unregister the browser host. Check your registry permissions.",
+  "nativeHostMissingExe": "dldm.exe is missing from the installation folder. Check your DLDM files.",
+  "nativeHostCreateError": "Couldn't create the browser host manifest. Check that you can write to the installation folder.",
+  "nativeHostSaveError": "Couldn't save the browser host manifest. Check the installation folder's write permissions.",
+  "nativeHostChanged": "The browser host registration changed. Refresh and try again.",
+  "nativeHostRegisterError": "Couldn't register the browser host. Check your registry permissions.",
+  "nativeHostUpdateError": "Couldn't update the browser host. Check the installation folder and try again.",
+  "@dialogParallelStats": {
+    "placeholders": {
+      "current": {
+        "type": "Object"
+      },
+      "target": {
+        "type": "Object"
+      },
+      "peak": {
+        "type": "Object"
+      }
+    }
+  },
+  "@errorNetwork": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@dialogAdvancedSummary": {
+    "placeholders": {
+      "segments": {
+        "type": "Object"
+      },
+      "proxy": {
+        "type": "Object"
+      }
+    }
+  },
+  "@pausedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@dialogParallelLimits": {
+    "placeholders": {
+      "requested": {
+        "type": "Object"
+      },
+      "segments": {
+        "type": "Object"
+      }
+    }
+  },
+  "@dialogHttpMessage": {
+    "placeholders": {
+      "host": {
+        "type": "Object"
+      }
+    }
+  },
+  "@errorHttp": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@etaHours": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "@activeCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@etaMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      },
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "@errorWindows": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@dialogSegmentStats": {
+    "placeholders": {
+      "requests": {
+        "type": "Object"
+      },
+      "splits": {
+        "type": "Object"
+      },
+      "backoffs": {
+        "type": "Object"
+      }
+    }
+  },
+  "@etaSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "defaultDownloads": "Download defaults",
+  "defaultScope": "Applies to new downloads, including browser handoffs. You can override these settings for individual downloads.",
+  "defaultFolderHint": "Leave blank for the Windows Downloads folder",
+  "defaultFolderMissing": "Choose an existing folder on a local drive.",
+  "defaultSaveFailed": "Could not save settings. Check your Windows account and folder permissions.",
+  "defaultLoadFailed": "Download defaults could not be read. Open Settings and save your download defaults again before starting a new task.",
+  "defaultResetNotice": "Could not read your previous settings. Review the folder, parallel requests and proxy below before replacing them.",
+  "defaultProxyWarning": "Uses Windows account encryption for saved settings. SOCKS5 may send your credentials in plain text. Only use a trusted proxy.",
+  "defaultSave": "Save",
+  "testSocks": "Test connection",
+  "testingSocks": "Testing…",
+  "socksConnected": "SOCKS5 handshake succeeded. No website was contacted.",
+  "socksAuthenticated": "SOCKS5 authentication succeeded. No website was contacted.",
+  "socksRejected": "Authentication failed. Check your username and password.",
+  "socksTimeout": "Connection timed out. Check the address and port.",
+  "socksUnavailable": "Could not connect to the SOCKS5 proxy. Check the server and port.",
+  "socksMethod": "The proxy does not support the selected authentication method.",
+  "pauseUnsafeTitle": "Pausing may lose progress",
+  "pauseUnsafeMessage": "This download cannot resume. If you pause it, you may have to start over.",
+  "pauseUnsafeBatch": "{count, plural, =1{One active download cannot resume and may have to start over if you pause all downloads.} other{{count} active downloads cannot resume and may have to start over if you pause all downloads.}}",
+  "pauseAnyway": "Pause anyway",
+  "rowReplaceLink": "Replace download link",
+  "closeUnknown": "DLDM could not check for active downloads. Closing this window may leave downloads running without a tray icon.",
+  "errorReservedProfile": "DLDM reserves this name in its settings folder. Choose another folder or filename.",
+  "errorCheckpoint": "The saved data has changed or is incomplete. Restart the download.",
+  "errorCheckBudget": "DLDM cannot safely verify this partial download within the 4 MiB recheck limit. Restart the download.",
+  "replaceHint": "Use a link to the same file with matching size and strong ETag. Without a saved SHA-256, the origin and path must match. If the final URL changes, DLDM rechecks all saved bytes (up to 4 MiB). Larger partial downloads require a restart.",
+  "replaceSubmit": "Verify and resume",
+  "replaceInvalid": "The new link does not match the original file. Check the link. Your partial download is preserved.",
+  "replaceUnavailable": "This download is busy or has no verified checkpoint. Pause a resumable download first.",
+  "partsHeading": "Segment progress",
+  "partsSaved": "Written",
+  "partsPending": "Remaining",
+  "@pauseUnsafeBatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replaceWorking": "Verifying the new link",
+  "replaceWait": "Wait for the current link check to finish.",
+  "accentLabel": "Theme color",
+  "accentAmber": "Amber",
+  "accentTangerine": "Tangerine",
+  "accentCoral": "Coral",
+  "accentRose": "Wild rose",
+  "accentBrick": "Terracotta",
+  "accentLatte": "Caramel",
+  "accentHoney": "Sunflower",
+  "accentLime": "Lime",
+  "accentFern": "Fern",
+  "accentJade": "Jade",
+  "accentMint": "Mint",
+  "accentTeal": "Lagoon",
+  "accentCyan": "Glacier",
+  "accentSky": "Sky blue",
+  "accentOcean": "Ocean",
+  "accentSlate": "Slate",
+  "clearRecord": "Clear record",
+  "manageRecords": "Clear download records",
+  "clearPage": "Select this page",
+  "clearPageEmpty": "No records on this page can be cleared.",
+  "clearHistoryHint": "Only eligible records on this page are shown. Downloaded files will be kept.",
+  "clearSelected": "Clear selected ({count})",
+  "@clearSelected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clearConfirm": "{count, plural, =1{Clear this record?} other{Clear these {count} records?}} This cannot be undone. Downloaded files will be kept.",
+  "@clearConfirm": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clearHistoryAll": "Clear records on all pages",
+  "clearHistoryWarning": "This clears completed and canceled downloads and failed entries without a partial file across all pages and filters. Active and paused tasks, resumable failures and pending cleanup stay in the list. Your files are kept. You cannot undo this action.",
+  "clearAction": "Confirm removal",
+  "diagnostics": "Recent diagnostics",
+  "diagEmpty": "No errors recorded.",
+  "diagLocal": "Only the five most recent summaries are stored on this device.",
+  "diagTitle": "DLDM encountered a problem",
+  "diagUi": "Desktop interface",
+  "diagAsync": "App runtime",
+  "diagDesktop": "Desktop process",
+  "diagWorker": "Download engine",
+  "diagUnknownExit": "The previous session ended unexpectedly. The cause is unknown.",
+  "diagNative": "The process exited after a Windows exception.",
+  "diagAccess": "The process attempted to access an invalid memory address.",
+  "diagStack": "The call stack ran out of space.",
+  "diagHeap": "Windows detected heap corruption.",
+  "diagFastFail": "The process triggered a fail-fast termination.",
+  "diagCpp": "An unhandled C++ exception terminated the process.",
+  "diagDivide": "A calculation divided by zero.",
+  "diagMemory": "Memory or system resources ran low.",
+  "diagFile": "A file operation failed.",
+  "diagTimeout": "An operation timed out.",
+  "diagData": "An unexpected data type, format or range was encountered.",
+  "diagState": "The operation was invalid in the current app state.",
+  "diagFramework": "An error occurred while updating or interacting with the interface.",
+  "diagUnexpected": "An unhandled app error occurred.",
+  "diagWorkerTip": "Refresh the list and check the task. Try resuming if the transfer stopped.",
+  "diagMemoryTip": "Close unused apps, reduce simultaneous downloads, and retry.",
+  "diagFileTip": "Check the save folder, write permissions and free space, then retry.",
+  "diagDesktopTip": "Check unfinished downloads. If this recurs, restart DLDM and retain this code.",
+  "diagUiTip": "Refresh the list. If the interface remains unresponsive, restart DLDM and retain this code.",
+  "diagCode": "Error code",
+  "diagTime": "Recorded at",
+  "diagTray": "Tray app",
+  "diagModule": "Module",
+  "diagLocation": "Source location"
+}

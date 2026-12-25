@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "DLDM 下载助手"
+  },
+  "description": {
+    "message": "右键发送链接到 Direct Link Download Manager（DLDM），或经授权后按站点规则接管下载。"
+  },
+  "actionTitle": {
+    "message": "DLDM · 浏览器接管设置"
+  }
+}

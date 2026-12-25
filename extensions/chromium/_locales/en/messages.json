@@ -1,0 +1,11 @@
+{
+  "name": {
+    "message": "DLDM Download Assistant"
+  },
+  "description": {
+    "message": "Send links to Direct Link Download Manager (DLDM) with a right-click, or allow automatic downloads based on site rules."
+  },
+  "actionTitle": {
+    "message": "DLDM · Browser integration"
+  }
+}
