@@ -6,24 +6,51 @@
 #include "resource.h"
 #include "utils.h"
 #include "session_note.h"
+#include "tray_identity.h"
 #include "../../../portable.h"
+
+namespace {
+// The tray starts the next UI in the executable directory. Resolve overrides
+// before Dart takes its environment snapshot so every child uses the caller's
+// directories, even for a drive-relative path such as D:downloads.
+bool PinDirectory(const wchar_t* name) {
+  const DWORD capacity = GetEnvironmentVariableW(name, nullptr, 0);
+  if (capacity <= 1) return true;
+  std::wstring path(capacity, L'\0');
+  const DWORD n = GetEnvironmentVariableW(name, path.data(), capacity);
+  if (!n || n >= capacity) return false;
+  const DWORD size = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+  if (!size || size > 32768) return false;
+  std::wstring absolute(size, L'\0');
+  const DWORD written = GetFullPathNameW(path.c_str(), size, absolute.data(), nullptr);
+  return written && written < size && SetEnvironmentVariableW(name, absolute.c_str());
+}
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Reopening the same installation while it is in the tray is a restore.
   // Keep isolated queues (including integration tests) independent.
-  const bool portable = dldm::selectPortableHome();
+  dldm::selectPortableHome();
+  if (!PinDirectory(L"DLDM_HOME") || !PinDirectory(L"DLDM_DOWNLOADS")) {
+    const bool zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+    MessageBoxW(nullptr, zh ? L"无法确定队列或下载目录。请检查 DLDM_HOME 和 DLDM_DOWNLOADS。"
+                            : L"Could not resolve the queue or download folder. Check DLDM_HOME and DLDM_DOWNLOADS.",
+                L"DLDM", MB_OK | MB_ICONERROR);
+    return EXIT_FAILURE;
+  }
   const bool restoring = wcscmp(command_line, L"--from-tray") == 0;
   const bool download_here = wcsncmp(command_line, L"--download-here ", 16) == 0;
-  if (!restoring && !download_here && (portable || !GetEnvironmentVariableW(L"DLDM_HOME", nullptr, 0))) {
+  if (!restoring && !download_here) {
+    const auto queue = dldm::tray::queueProperty();
     wchar_t exe[MAX_PATH]{};
-    if (GetModuleFileNameW(nullptr, exe, MAX_PATH) < MAX_PATH) {
+    if (!queue.empty() && GetModuleFileNameW(nullptr, exe, MAX_PATH) < MAX_PATH) {
       std::wstring expected(exe);
       expected.resize(expected.find_last_of(L'\\') + 1);
       expected += L"DldmTray.exe";
       HWND tray = nullptr;
-      while ((tray = FindWindowExW(nullptr, tray, L"DLDM_TRAY_WINDOW",
-          portable ? L"DLDM (custom queue)" : L"DLDM"))) {
+      while ((tray = FindWindowExW(nullptr, tray, L"DLDM_TRAY_WINDOW", nullptr))) {
+        if (GetPropW(tray, queue.c_str()) != tray) continue;
         DWORD pid = 0;
         GetWindowThreadProcessId(tray, &pid);
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -32,7 +59,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         bool same = QueryFullProcessImageNameW(process, 0, exe, &size) &&
                     _wcsicmp(expected.c_str(), exe) == 0;
         CloseHandle(process);
-        if (same && PostMessageW(tray, WM_APP + 95, 0, 0)) return EXIT_SUCCESS;
+        DWORD_PTR accepted = 0;
+        if (same && SendMessageTimeoutW(tray, dldm::tray::kRequestRestore, 0, 0,
+                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 1500, &accepted) &&
+            accepted == TRUE) return EXIT_SUCCESS;
       }
     }
   }

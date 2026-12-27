@@ -15,7 +15,7 @@ namespace {
 #define DLDM_STR_IMPL(x) #x
 #define DLDM_STR(x) DLDM_STR_IMPL(x)
 const char* usage=DLDM_PRODUCT_NAME " (DLDM) " DLDM_STR(DLDM_VERSION) R"( Standard | Windows x64
-  dldm add URL [--dir DIRECTORY] [--name FILENAME] [--segments 1..16]
+  dldm add URL|--url-stdin [--dir DIRECTORY] [--name FILENAME] [--segments 1..16]
                [--limit KiB/s] [--sha256 HEX] [--socks5-stdin]
   dldm list
   dldm view                           (one UTF-8 JSON query/reply per line)
@@ -24,11 +24,12 @@ const char* usage=DLDM_PRODUCT_NAME " (DLDM) " DLDM_STR(DLDM_VERSION) R"( Standa
   dldm pause|resume|retry|cancel ID
   dldm pause-all|resume-all           (active jobs / paused jobs only)
   dldm relink ID --url-stdin        (verify one UTF-8 link and resume)
-  dldm limit ID KiB/s                 (0 = unlimited)
+  dldm limit ID KiB/s [--if-rate previous-KiB/s] (0 = unlimited)
   dldm start                          (recover interrupted queue)
   dldm worker                         (foreground queue runner)
 --segments sets an adaptive upper bound (default 4, up to 16 per host).
---socks5-stdin reads one UTF-8 JSON object from stdin (max 8192 bytes):
+--url-stdin reads the URL from the first UTF-8 line instead of the command line.
+--socks5-stdin reads one UTF-8 JSON line (after the URL if both, max 8192 bytes):
   {"host":"127.0.0.1","port":7890}  Optional: both username and password.
 Resume uses verified ranges if available. Retry explicitly restarts at zero.
 Downloads run in the background. Use 'list' to check completion.
@@ -73,8 +74,10 @@ string guardedPause(DB& db,const std::vector<wstring>& args,size_t flag) {
         return result+"]}";
     }
     const auto changed=all?
-        db.exec("UPDATE jobs SET state='paused',speed=0 WHERE state IN ('queued','probing','running')"):
-        db.exec("UPDATE jobs SET state='paused',speed=0 WHERE id=? AND state IN ('queued','probing','running','paused')",id);
+        db.exec("UPDATE jobs SET state='paused',speed=0,"
+                "error=CASE WHEN error='Waiting for a download slot' THEN '' ELSE error END WHERE state IN ('queued','probing','running')"):
+        db.exec("UPDATE jobs SET state='paused',speed=0,"
+                "error=CASE WHEN error='Waiting for a download slot' THEN '' ELSE error END WHERE id=? AND state IN ('queued','probing','running','paused')",id);
     if(!all&&!changed) throw Error("Task not found or action unavailable in its current state");
     tx.commit();
     if(changed) { notifyWorker(); notifyViews(); }
@@ -93,21 +96,29 @@ string readLine(size_t maximum,const char* error) {
     if(line.empty()||std::ferror(stdin)) throw Error(error);
     return line;
 }
-string command(const std::vector<wstring>& args) {
+string command(const std::vector<wstring>& args,int& cleared) {
     const auto& cmd=args.front();
+    // A kernel object exists only for the lifetime of a short write command.
+    // This is a scheduling hint, never a lock. It disappears on process exit,
+    // and commands on separate queues do not wait for each other.
+    Handle control;
+    if(cmd==L"limit"||cmd==L"pause"||cmd==L"pause-all"||cmd==L"resume"||
+       cmd==L"resume-all"||cmd==L"retry"||cmd==L"cancel"||cmd==L"clear")
+        control.value=CreateEventW(nullptr,FALSE,FALSE,queueEventName(historyWriter).c_str());
     DB db;
     if(cmd==L"pause-all"&&args.size()>=2&&args[1]==L"--guarded") return guardedPause(db,args,1);
     if(cmd==L"pause"&&args.size()>=3&&args[2]==L"--guarded") return guardedPause(db,args,2);
     if(cmd==L"clear"||cmd==L"clear-all") {
-        auto changed=clearHistory(db,args);
-        if(changed) notifyViews();
-        return "{\"ok\":true,\"changed\":"+std::to_string(changed)+"}";
+        clearHistory(db,args,cleared);
+        if(cleared) notifyViews();
+        return "{\"ok\":true,\"changed\":"+std::to_string(cleared)+"}";
     }
     if((cmd==L"pause-all"||cmd==L"resume-all")&&args.size()==1) {
         const bool resume=cmd==L"resume-all";
         int changed=resume
-            ?db.exec("UPDATE jobs SET state='queued',error='' WHERE state='paused'")
-            :db.exec("UPDATE jobs SET state='paused',speed=0 WHERE state IN ('queued','probing','running')");
+            ?db.exec("UPDATE jobs SET state='queued',error='',attempt=attempt+1 WHERE state='paused'")
+            :db.exec("UPDATE jobs SET state='paused',speed=0,"
+                "error=CASE WHEN error='Waiting for a download slot' THEN '' ELSE error END WHERE state IN ('queued','probing','running')");
         if(changed) {
             if(resume) startWorker(); else notifyWorker();
             notifyViews();
@@ -127,7 +138,8 @@ string command(const std::vector<wstring>& args) {
     if(args.size()<2) throw Error(invalid);
     if(cmd==L"add") {
         Input task;
-        task.url=args[1]; task.id=uuid();
+        const bool urlStdin=args[1]==L"--url-stdin";
+        task.id=uuid();
         bool useProxy=false;
         for(size_t i=2;i<args.size();) {
             const auto& key=args[i++];
@@ -151,6 +163,7 @@ string command(const std::vector<wstring>& args) {
                 }
             } else throw Error(invalid);
         }
+        task.url=urlStdin?wide(readLine(64*1024,invalid)):args[1];
         if(useProxy) task.socks5Json=readLine(8192,invalidProxy);
         // Keep stdout machine-readable and never repeat signed URLs in diagnostics.
         if (_wcsnicmp(task.url.c_str(), L"http://", 7) == 0)
@@ -174,17 +187,24 @@ string command(const std::vector<wstring>& args) {
     }
     int n=0;
     bool wake=false;
-    if(cmd==L"limit"&&args.size()==3)
-        n=db.exec("UPDATE jobs SET rate=? WHERE id=? AND state NOT IN ('ready','completed','canceled')",
-                  number(args[2],0,100000000)*KiB,id);
+    if(cmd==L"limit"&&(args.size()==3||(args.size()==5&&args[3]==L"--if-rate"))) {
+        const auto rate=number(args[2],0,100000000)*KiB;
+        const auto expected=args.size()==5?number(args[4],0,100000000)*KiB:-1;
+        n=db.exec("UPDATE jobs SET rate=? WHERE id=? AND state NOT IN ('ready','completed','canceled') "
+                  "AND (?3=-1 OR coalesce(rate,0)=?3)",rate,id,expected);
+        if(!n&&expected>=0&&!db.scalar("SELECT 1 FROM jobs WHERE id=? AND state NOT IN ('ready','completed','canceled')",id).empty())
+            throw Error("Rate changed. Refresh and try again.");
+    }
     else if(args.size()!=2) throw Error(invalid);
     else if(cmd==L"pause")
-        n=db.exec("UPDATE jobs SET state='paused',speed=0 WHERE id=? AND state IN ('queued','probing','running','paused')",id);
+        n=db.exec("UPDATE jobs SET state='paused',speed=0,"
+                "error=CASE WHEN error='Waiting for a download slot' THEN '' ELSE error END WHERE id=? AND state IN ('queued','probing','running','paused')",id);
     else if(cmd==L"resume") {
         n=db.exec("UPDATE jobs SET state='queued',error='' WHERE id=? AND state IN ('paused','failed')",id);
         wake=true;
     } else if(cmd==L"retry") {
-        n=db.exec("UPDATE jobs SET state='queued',positions='',done=0,speed=0,error='' WHERE id=? AND state IN ('failed','paused')",id);
+        n=db.exec("UPDATE jobs SET state='queued',positions='',done=0,speed=0,error='',publishing=0 "
+                  "WHERE id=? AND state IN ('failed','paused')",id);
         wake=true;
     } else if(cmd==L"cancel") {
         n=db.exec("UPDATE jobs SET state='canceled',speed=0,error='',secret='',effective='' WHERE id=? "
@@ -206,15 +226,19 @@ int wmain(int argc,wchar_t** argv) {
     if(argc==1||wstring(argv[1])==L"help"||wstring(argv[1])==L"--help") {
         std::fputs(usage,stdout); return 0;
     }
+    int cleared=0;
     try {
         if(wstring(argv[1])==L"worker"&&argc==2) return worker();
         if(wstring(argv[1])==L"list"&&argc==2) return listing();
         if(wstring(argv[1])==L"view"&&argc==2) return view();
-        auto result=command(std::vector<wstring>(argv+1,argv+argc));
+        auto result=command(std::vector<wstring>(argv+1,argv+argc),cleared);
         std::puts(result.c_str());
         return 0;
     } catch(const std::exception& ex) {
-        std::puts(("{\"ok\":false,\"error\":"+quote(ex.what())+"}").c_str());
+        // A later clear-all batch can fail after earlier commits are visible.
+        if(cleared) notifyViews();
+        const auto partial=cleared?",\"changed\":"+std::to_string(cleared):string();
+        std::puts(("{\"ok\":false,\"error\":"+quote(ex.what())+partial+"}").c_str());
         return 1;
     }
 }

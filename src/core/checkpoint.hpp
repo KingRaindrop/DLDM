@@ -7,11 +7,17 @@
 
 namespace dldm {
 
+// Only positive evidence of an invalid checkpoint consumes a failed
+// publication marker. Transient file and network errors leave it intact.
+struct InvalidCheckpoint : Error { using Error::Error; };
+
 // Hash from the lane's write buffer, never reread a growing partial at every
 // flush. A lane extends its last digest while its writes remain contiguous.
 // Only a true seek starts another record. Rows are retired with the checkpoint.
 class CheckpointIntegrity {
+public:
     static constexpr auto invalidData="Saved data changed or incomplete. Retry from the start.";
+private:
     struct Provider {
         BCRYPT_ALG_HANDLE handle=nullptr;
         Provider() {
@@ -115,12 +121,14 @@ public:
 
     // Verify exactly the union of durable ranges, ignoring stale bytes in
     // holes after a crash. Do not pin a SQLite read snapshot for slow disks.
-    template<typename Check> void verify(DB& db,const string& id,HANDLE file,const Remote& remote,
+    // Return true when the entire remote comparison was already performed.
+    template<typename Check> bool verify(DB& db,const string& id,HANDLE file,const Remote& remote,
                                          const std::vector<std::pair<i64,i64>>& regions,Check check,
-                                         const CheckPayload& rechecking) {
-        if(regions.empty()) return;
+                                         CheckPayload& rechecking,bool compareTarget=false) {
+        if(regions.empty()) return false;
         const bool legacy=db.scalar("SELECT 1 FROM checkpoint_hashes WHERE id=? LIMIT 1",id).empty();
-        if(legacy) compareSaved(file,remote,regions,rechecking);
+        if(legacy)
+            compareSaved(file,remote,regions,rechecking,compareTarget?CheckScope::migrateTarget:CheckScope::bounded);
         Query q(db.raw(),"SELECT stop,sha FROM checkpoint_hashes WHERE id=? AND first=?");
         Hash hash;
         std::vector<BYTE> buffer(256*KiB);
@@ -134,7 +142,7 @@ public:
                 string expected;
                 if(!legacy) {
                     q.args(id,begin);
-                    if(!q.row()||q.num(0)<=begin||q.num(0)>end) throw Error(invalidData);
+                    if(!q.row()||q.num(0)<=begin||q.num(0)>end) throw InvalidCheckpoint(invalidData);
                     stop=q.num(0);
                     expected=q.text(1);
                     q.reset();
@@ -143,16 +151,21 @@ public:
                     if(nextCheck<=0) { check(); nextCheck=16*MiB; }
                     DWORD n=0,amount=DWORD(std::min<i64>(buffer.size(),stop-off));
                     if(!ReadFile(file,buffer.data(),amount,&n,nullptr)) osError("Verify partial data");
-                    if(n!=amount) throw Error(invalidData);
+                    if(n!=amount) throw InvalidCheckpoint(invalidData);
                     hash.add(buffer.data(),n);
                     off+=n;
                     nextCheck-=n;
                 }
                 if(legacy) pending.push_back({begin,stop,hash.finish()});
-                else if(expected!=hash.finish()) throw Error(invalidData);
+                else if(expected!=hash.finish()) throw InvalidCheckpoint(invalidData);
                 begin=stop;
             }
         }
+        // Reject invalid local digests before downloading an entire old
+        // checkpoint again. A valid digest alone never proves target identity.
+        if(!legacy&&compareTarget)
+            compareSaved(file,remote,regions,rechecking,CheckScope::migrateTarget);
+        return legacy||compareTarget;
     }
 };
 } // namespace dldm

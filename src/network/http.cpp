@@ -147,7 +147,6 @@ HINTERNET session() {
         if (!h) failed("Could not open HTTP session");
         if (!WinHttpSetTimeouts(h.get(), 5000, 5000, 5000, 5000))
             failed("Could not configure HTTP timeouts");
-        option(h.get(), WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, 8);
         // Retain WinHTTP's built-in keep-alive and enable HTTP/2 negotiation.
         // Windows manages live sockets, validation and fallback to HTTP/1.1.
         option(h.get(), WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_PROTOCOL_FLAG_HTTP2);
@@ -206,12 +205,11 @@ struct Response {
         const auto h = request.get();
         if (kind == RequestKind::browser && !WinHttpSetTimeouts(h, 2000, 2500, 2000, 3000))
             failed("Could not configure browser handoff timeouts");
-        const bool follow = kind == RequestKind::discover;
+        // The probe explicitly admits each redirect target before connecting.
         option(h, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_COOKIES |
-               WINHTTP_DISABLE_AUTHENTICATION | (follow ? 0 : WINHTTP_DISABLE_REDIRECTS));
+               WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_REDIRECTS);
         option(h, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
-        option(h, WINHTTP_OPTION_REDIRECT_POLICY, follow ?
-               WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP : WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+        option(h, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
         const Text headers = L"Accept-Encoding: identity\r\n" + extra;
         if (!WinHttpSendRequest(h, headers.c_str(), DWORD(headers.size()),
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
@@ -235,25 +233,32 @@ struct Response {
 
     Text header(DWORD field) const {
         if (proxyReply) return proxyReply->header(field);
-        DWORD bytes = 0;
-        if (!WinHttpQueryHeaders(request.get(), field, nullptr, nullptr, &bytes, nullptr)) {
+        // Most per-range fields (length, ETag, Content-Range) fit inline.
+        // Avoid a sizing call and temporary allocation on every response.
+        wchar_t small[128];
+        wchar_t* value = small;
+        Text large;
+        DWORD bytes = sizeof(small), index = 0;
+        if (!WinHttpQueryHeaders(request.get(), field, nullptr, value, &bytes, &index)) {
             const auto error = GetLastError();
             if (error == ERROR_WINHTTP_HEADER_NOT_FOUND) return {};
             if (error != ERROR_INSUFFICIENT_BUFFER) failed("HTTP header lookup failed", error);
+            if (bytes < sizeof(wchar_t) || bytes > 65536 || bytes % sizeof(wchar_t))
+                throw HttpError("Invalid HTTP header length");
+            large.resize(bytes / sizeof(wchar_t));
+            value = large.data();
+            index = 0;
+            if (!WinHttpQueryHeaders(request.get(), field, nullptr, value, &bytes, &index))
+                failed("HTTP header lookup failed");
         }
-        if (bytes < sizeof(wchar_t) || bytes > 65536) throw HttpError("Invalid HTTP header length");
-        Text value(bytes / sizeof(wchar_t), L'\0');
-        DWORD index = 0;
-        if (!WinHttpQueryHeaders(request.get(), field, nullptr, value.data(), &bytes, &index))
-            failed("HTTP header lookup failed");
-        value.resize(bytes / sizeof(wchar_t));
+        const View result(value, bytes / sizeof(wchar_t));
         // All fields requested by this client are singletons for our subset
         // of HTTP. In particular, never select one of two competing ETags.
         bytes = 0;
         if (WinHttpQueryHeaders(request.get(), field, nullptr, nullptr, &bytes, &index) ||
             GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND)
             throw HttpError("Duplicate or ambiguous HTTP header");
-        return trim(value);
+        return trim(result);
     }
 
     int retryAfter() const {
@@ -263,6 +268,26 @@ struct Response {
             seconds = header(WINHTTP_QUERY_RETRY_AFTER);
         } catch (const HttpError&) {
             return 0; // A malformed optional hint must not conceal server throttling.
+        }
+        // WinHTTP accepts incomplete dates as well. Require a round trip of
+        // the HTTP wire format so malformed hints keep the normal backoff.
+        if (seconds.size() == 29 && seconds[3] == L',') {
+            SYSTEMTIME parsed{}, normalized{};
+            FILETIME target{}, now{};
+            wchar_t canonical[WINHTTP_TIME_FORMAT_BUFSIZE]{};
+            if (!WinHttpTimeToSystemTime(seconds.c_str(), &parsed) ||
+                !SystemTimeToFileTime(&parsed, &target) ||
+                !FileTimeToSystemTime(&target, &normalized) ||
+                !WinHttpTimeFromSystemTime(&normalized, canonical) || seconds != canonical) return 0;
+            GetSystemTimeAsFileTime(&now);
+            const auto ticks = [](FILETIME t) {
+                return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+            };
+            if (ticks(target) <= ticks(now)) return 0;
+            // Never retry before the advertised second. The caller still
+            // rejects delays over 120 seconds, including very distant dates.
+            const auto delay = (ticks(target) - ticks(now) + 9999999) / 10000000;
+            return delay > INT_MAX ? INT_MAX : int(delay);
         }
         int delay = 0;
         for (auto c : seconds) {
@@ -403,9 +428,19 @@ Text decode(View input) {
 Text filename(const Text& disposition, const Text& path) {
     Text name;
     for (size_t i = disposition.find(L';'); i != Text::npos;) {
-        const size_t next = disposition.find(L';', i + 1);
+        // A quoted filename may contain semicolons. A quoted-pair inside the
+        // string cannot end that string and introduce another parameter.
+        bool quoted = false;
+        size_t next = i + 1;
+        for (; next < disposition.size(); ++next) {
+            const auto c = disposition[next];
+            if (quoted && c == L'\\' && next + 1 < disposition.size()) ++next;
+            else if (c == L'"') quoted = !quoted;
+            else if (!quoted && c == L';') break;
+        }
+        if (quoted) break;
         const Text part = trim(View(disposition).substr(i + 1, next - i - 1));
-        i = next;
+        i = next == disposition.size() ? Text::npos : next;
         const auto eq = part.find(L'=');
         if (eq == Text::npos) continue;
         const auto key = lower(trim(part.substr(0, eq)));
@@ -421,15 +456,20 @@ Text filename(const Text& disposition, const Text& path) {
             }
         }
     }
-    if (name.empty()) {
-        const auto clean = path.substr(0, path.find(L'?'));
-        name = decode(View(clean).substr(clean.find_last_of(L'/') + 1));
-    }
-    name = trim(name.substr(name.find_last_of(L"/\\") + 1));
-    if (name.empty() || name == L"." || name == L".." || name.size() > 240 ||
-        name.find_first_of(L"<>:\"|?*") != Text::npos ||
-        std::any_of(name.begin(), name.end(), [](wchar_t c) { return c < 32 || c == 127; }))
-        return L"download.bin";
+    // This layer extracts a basename only. The destination owner applies
+    // Windows device, length and profile rules before accepting the suggestion.
+    auto leaf = [](const Text& value) {
+        auto result = trim(value.substr(value.find_last_of(L"/\\") + 1));
+        if (result == L"." || result == L".." || result.find_first_of(L"<>:\"|?*") != Text::npos ||
+            std::any_of(result.begin(), result.end(), [](wchar_t c) { return c < 32 || c == 127; }))
+            result.clear();
+        return result;
+    };
+    name = leaf(name);
+    if (!name.empty()) return name;
+    const auto clean = path.substr(0, path.find(L'?'));
+    name = leaf(decode(View(clean).substr(clean.find_last_of(L'/') + 1)));
+    if (name.empty()) return L"download.bin";
     return name;
 }
 
@@ -460,40 +500,54 @@ Text wireUrl(const Target& target) {
 }
 } // namespace
 
-Remote probe(const std::wstring& url, bool browser, const Socks5Proxy& proxy) {
-    const Target target(url);
-    const Text range = L"Range: bytes=0-0\r\n";
+Remote probe(const std::wstring& url, bool browser, const Socks5Proxy& proxy, const AdmitProbe& admit) {
+    const Target original(url);
+    Target target = original;
+    Text range = L"Range: bytes=0-0\r\n";
     const Chunk discard = [](const void*, unsigned) { return true; };
-    if (proxy.port) {
+    auto pool = proxy.port ? newSocksPool() : nullptr;
+    const auto kind = browser ? RequestKind::browser : RequestKind::discover;
+    int hops = 0;
+    for (;;) {
+        if (admit) admit(target.host);
         Remote result;
-        auto pool = newSocksPool();
-        bool retryFull = false;
-        auto prepare = [&](const SocksReply& reply) -> std::optional<long long> {
-            const Response response(reply);
-            if (!retryFull && rejectsRange(reply.status)) {
-                retryFull = true;
+        std::optional<Target> next;
+        auto prepare = [&](const Response& response) -> std::optional<long long> {
+            const int status = response.status;
+            if (!browser && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+                if (++hops > 8) throw HttpError("Too many HTTP redirects");
+                next.emplace(resolveRedirect(wireUrl(target), response.header(WINHTTP_QUERY_LOCATION)));
                 return std::nullopt;
             }
-            if (retryFull && reply.status != 200) response.unexpected();
-            result = describe(response, Target(reply.url), browser);
+            if (!range.empty() && rejectsRange(status)) {
+                range.clear();
+                hops = 0;
+                next = original;
+                return std::nullopt;
+            }
+            if (range.empty() && status != 200) response.unexpected();
+            result = describe(response, Target(pool ? wireUrl(target) : response.effective_url()), browser);
             result.proxy = proxy;
             result.pool = pool;
-            if (reply.status == 206) return 1;
+            result.redirected = hops != 0;
+            if (status == 206) return 1;
             return std::nullopt; // The server ignored Range. Don't download the body twice.
         };
-        socksGet(*pool, proxy, wireUrl(target), range, !browser, prepare, discard);
-        if (retryFull) socksGet(*pool, proxy, wireUrl(target), {}, !browser, prepare, discard);
-        return result;
+        try {
+            if (pool) {
+                socksGet(*pool, proxy, wireUrl(target), range,
+                         [&](const SocksReply& reply) { return prepare(Response(reply)); }, discard);
+            } else {
+                Response response(target, range, kind);
+                if (auto bytes = prepare(response)) response.stream(*bytes, discard);
+            }
+        } catch (HttpError& error) {
+            error.host = target.host;
+            throw;
+        }
+        if (!next) return result;
+        target = std::move(*next);
     }
-    const auto kind = browser ? RequestKind::browser : RequestKind::discover;
-    Response response(target, range, kind);
-    if (rejectsRange(response.status)) {
-        response = Response(target, {}, kind);
-        if (response.status != 200) response.unexpected();
-    }
-    auto result = describe(response, Target(response.effective_url()), browser);
-    if (response.status == 206) response.stream(1, discard);
-    return result;
 }
 
 void receive(const Remote& remote, long long start, long long end, const Chunk& on_chunk,
@@ -526,7 +580,7 @@ void receive(const Remote& remote, long long start, long long end, const Chunk& 
     const Target target(remote.url);
     if (remote.proxy.port) {
         if (!remote.pool) throw HttpError("SOCKS5 connection failed");
-        socksGet(*remote.pool, remote.proxy, wireUrl(target), headers, false,
+        socksGet(*remote.pool, remote.proxy, wireUrl(target), headers,
                  [&](const SocksReply& reply) { return validate(Response(reply)); }, on_chunk);
         return;
     }

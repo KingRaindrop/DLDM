@@ -18,6 +18,8 @@ constexpr auto invalid = "Invalid arguments. Run dldm help for usage.";
 constexpr auto invalidProxy = "Invalid SOCKS5 proxy settings";
 constexpr i64 KiB = 1024;
 constexpr i64 MiB = KiB * KiB;
+// Distinct from the worker's long-lived "control" notification event.
+inline constexpr auto historyWriter=L"history-writer";
 struct Handle {
     HANDLE value;
     explicit Handle(HANDLE h = INVALID_HANDLE_VALUE) : value(h) {}
@@ -37,6 +39,7 @@ bool validId(const string&);
 string seal(const wstring&);
 wstring unseal(const string&);
 wstring home();
+void pinWorkerHome(Handle& directory);
 wstring downloads();
 wstring directory(const wstring&);
 wstring safeName(const wstring&);
@@ -50,6 +53,10 @@ string displayHost(const wstring& url);
 bool registered(bool edge);
 [[noreturn]] void osError(const string& action, DWORD code=GetLastError());
 
+struct DbError : Error {
+    int code;
+    DbError(sqlite3* db,int rc):Error(sqlite3_errmsg(db)),code(rc&255) {}
+};
 class DB;
 class Query {
     sqlite3_stmt* stmt=nullptr;
@@ -74,8 +81,12 @@ public:
 };
 class DB {
     sqlite3* db=nullptr;
+    bool pending=false;
 public:
-    DB();
+    static constexpr int busyTimeoutMs=5000;
+    enum Mode { Write, Inspect };
+    explicit DB(Mode mode=Write);
+    bool migrationPending();
     ~DB() { sqlite3_close(db); }
     DB(const DB&)=delete;
     sqlite3* raw() const { return db; }
@@ -110,14 +121,15 @@ struct DownloadLink {
 string protectLink(DB&,const Input&);
 DownloadLink readLink(DB&,const string& secret);
 string enqueue(DB&,const Input&,const Remote* prepared=nullptr);
-wstring choosePath(DB&,const wstring& dir,const wstring& name,const string& id);
+string leafKey(const wstring& path);
+wstring choosePath(DB&,const wstring& dir,const wstring& name,const string& id,const wstring& fallback={});
 void checkDestination(const wstring& path);
-wstring partial(const wstring& path,const string& id);
+wstring partial(const wstring& path,const string& id,const string& expectedFileId={});
 // A canceled transfer owns its partial until cleanup clears the file key.
 // A failed job can still resume or explicitly retry from its partial.
 inline const string clearable =
     "(state='completed' OR (state IN ('canceled','failed') AND filekey=''))";
-int clearHistory(DB&,const std::vector<wstring>& args);
+void clearHistory(DB&,const std::vector<wstring>& args,int& committed);
 int listing();
 int view();
 string browserRequest(DB&,const string&);
@@ -125,11 +137,16 @@ void checkBrowserPrepare(DB&,const string&);
 int nativeHost();
 string replaceLinkSecret(DB&,const string& secret,const wstring& url);
 std::vector<std::pair<i64,i64>> savedRegions(const string&,i64 size,int count,i64 length);
-// Revalidation without a trusted file hash is deliberately traffic bounded.
+// Relink and legacy hash upgrades have a total traffic budget. An old
+// ambiguous request target needs a separate, full on-resume comparison.
 constexpr i64 maxRecheck=4*MiB;
 constexpr auto recheckTooLarge="Cannot verify this checkpoint within 4 MiB. Restart the download.";
-using CheckPayload=std::function<void(unsigned)>;
-void compareSaved(HANDLE,const Remote&,const std::vector<std::pair<i64,i64>>&,const CheckPayload&);
+// Bound each verification request, account for received bytes and optionally
+// retry a throttled response before any of that window has been delivered.
+class CheckPayload;
+enum class CheckScope { bounded, migrateTarget };
+void compareSaved(HANDLE,const Remote&,const std::vector<std::pair<i64,i64>>&,CheckPayload&,
+                  CheckScope=CheckScope::bounded);
 void relink(DB&,const string& id,const wstring& url);
 void wakeTransfers();
 void notifyWorker() noexcept;

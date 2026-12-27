@@ -27,6 +27,7 @@ struct Snapshot {
 class Schedule {
 public:
     using Time=std::chrono::steady_clock::time_point;
+    static constexpr int maxRetrySeconds=120;
     Schedule(long long size,bool ranged,int ceiling,Time now);
     void restore(const std::string& saved,int legacyCount,long long fileLength);
     std::optional<Interval> claim(int index,Time now,bool limited);

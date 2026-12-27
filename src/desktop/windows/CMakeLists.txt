@@ -111,5 +111,11 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # explicitly opts in to host registration and extension loading in the UI.
 get_filename_component(DLDM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 install(FILES "${DLDM_ROOT}/build/dldm.exe" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
-install(FILES "${DLDM_ROOT}/LICENSE/curl.txt" "${DLDM_ROOT}/LICENSE/THIRD-PARTY-NOTICES.txt" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/LICENSE" COMPONENT Runtime)
+set(DLDM_MANIFEST "${DLDM_ROOT}/installer/package-files.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DLDM_MANIFEST}")
+file(STRINGS "${DLDM_MANIFEST}" DLDM_NOTICES REGEX "^[0-9]+ payload LICENSE/")
+foreach(entry IN LISTS DLDM_NOTICES)
+  string(REGEX REPLACE "^[0-9]+ payload " "" notice "${entry}")
+  install(FILES "${DLDM_ROOT}/${notice}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}/LICENSE" COMPONENT Runtime)
+endforeach()
 install(DIRECTORY "${DLDM_ROOT}/extensions/chromium" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)

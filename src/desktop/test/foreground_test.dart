@@ -87,6 +87,42 @@ void main() {
     });
   }
 
+  testWidgets('unknown-size rows animate only while probing or running', (
+    tester,
+  ) async {
+    final tasks = <DownloadTask>[];
+    await launch(tester, tasks);
+    tester.view.physicalSize = const Size(1160, 1100);
+    final frames = <String, int>{};
+    for (final state in ['paused', 'queued', 'probing', 'running']) {
+      tasks
+        ..clear()
+        ..addAll([
+          for (var i = 0; i < 6; i++)
+            DownloadTask(id: '$i', name: '$i.bin', state: state),
+        ]);
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            windows.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('queueChanged'),
+            ),
+            (_) {},
+          );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(TransferRow), findsNWidgets(6));
+      var scheduled = 0;
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (tester.binding.hasScheduledFrame) scheduled++;
+      }
+      frames[state] = scheduled;
+    }
+    await tester.pumpWidget(const SizedBox());
+    expect(frames, {'paused': 0, 'queued': 0, 'probing': 30, 'running': 30});
+  });
+
   testWidgets('idle, active and hidden raster budgets', (tester) async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

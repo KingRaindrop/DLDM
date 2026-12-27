@@ -44,7 +44,9 @@ string handleRequest(DB& db,const string& message) {
     if(action=="commit") {
         db.exec("UPDATE jobs SET state='queued' WHERE id=? AND state='ready' AND source>0",id);
         auto state=db.scalar("SELECT state FROM jobs WHERE id=? AND source>0",id);
-        if(state.empty()) throw Error("Unknown transaction");
+        // A missing prepared job cannot be recreated by retrying commit.
+        if(state.empty())
+            return R"({"ok":false,"code":"unknown_transaction","error":"Unknown transaction"})";
         if(state=="queued"||state=="running"||state=="probing") { startWorker(); notifyViews(); }
         return ack(id,state);
     }

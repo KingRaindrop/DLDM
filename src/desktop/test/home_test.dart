@@ -75,6 +75,7 @@ class FakeEngine implements DownloadEngine {
   final List<DownloadTask> tasks;
   FakeEngine(this.tasks);
   final views = <QueueView>[];
+  QueueSnapshot? repeatedReply;
   Completer<void>? wait;
   Completer<FailureMessage?>? verification;
   FailureMessage? failure;
@@ -113,10 +114,12 @@ class FakeEngine implements DownloadEngine {
   ]) async {
     for (final command in commands) {
       if (command.first == 'pause' || command.first == 'pause-all') {
-        final affected = tasks.where((t) => t.unsafePause &&
-            (command.first == 'pause-all' || command.last == t.id));
-        if (affected.isNotEmpty &&
-            !await view.confirmPause!(affected.length)) {
+        final affected = tasks.where(
+          (t) =>
+              t.unsafePause &&
+              (command.first == 'pause-all' || command.last == t.id),
+        );
+        if (affected.isNotEmpty && !await view.confirmPause!(affected.length)) {
           continue;
         }
       }
@@ -125,6 +128,7 @@ class FakeEngine implements DownloadEngine {
     views.add(view);
     if (proxy != null) proxies.add(proxy);
     if (wait != null) await wait!.future;
+    if (repeatedReply case final snapshot?) return snapshot;
     bool matches(DownloadTask t, String name) => switch (name) {
       'active' => t.isActive,
       'paused' => t.state == 'paused',
@@ -160,6 +164,7 @@ class FakeEngine implements DownloadEngine {
           .where((t) => t.state == 'running')
           .fold(0, (s, t) => s + t.speed),
       focus: tasks.where((t) => t.id == view.focus).firstOrNull,
+      focusId: view.focus,
     );
   }
 }
@@ -307,7 +312,7 @@ void main() {
   }
 
   testWidgets(
-    'create validates URLs, expands advanced options and queues argv',
+    'create validates URLs, expands advanced options and queues a request',
     (tester) async {
       final engine = await launch(tester, const []);
       await capture(tester, 'DLDM-light');
@@ -936,6 +941,421 @@ void main() {
     },
   );
 
+  DownloadTask rateTask(int rate, {String state = 'running'}) => DownloadTask(
+    id: 'x',
+    name: 'case.zip',
+    state: state,
+    size: 1000,
+    done: state == 'completed' ? 1000 : 20,
+    resumable: true,
+    limit: rate * 1024,
+  );
+
+  testWidgets(
+    'untouched rate tracks updates and clearing sends guarded unlimited',
+    (tester) async {
+      final tasks = [rateTask(10)];
+      final engine = await launch(tester, tasks);
+      await tester.tap(find.text('case.zip'));
+      await tester.pumpAndSettle();
+      final input = find.byKey(const Key('detailsRate'));
+      expect(tester.widget<TextFormField>(input).controller!.text, '10');
+      tasks[0] = rateTask(20);
+      nativeEvent('queueChanged');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextFormField>(input).controller!.text, '20');
+      await tester.enterText(input, '');
+      await tester.tap(find.text('保存限速'));
+      await tester.pumpAndSettle();
+      expect(engine.sent.last, ['limit', 'x', '0', '--if-rate', '20']);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('a rate conflict preserves the draft until explicitly resolved', (
+    tester,
+  ) async {
+    final tasks = [rateTask(10)];
+    final engine = await launch(tester, tasks);
+    await tester.tap(find.text('case.zip'));
+    await tester.pumpAndSettle();
+    final input = find.byKey(const Key('detailsRate'));
+    await tester.enterText(input, '35');
+    tasks[0] = rateTask(20);
+    nativeEvent('queueChanged');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(input).controller!.text, '35');
+    expect(find.textContaining('其他窗口已将限速修改为 20'), findsOneWidget);
+    await tester.tap(find.text('保存限速'));
+    await tester.pumpAndSettle();
+    expect(engine.sent.length, 1);
+    await tester.ensureVisible(find.text('使用当前限速'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用当前限速'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(input).controller!.text, '20');
+    await tester.enterText(input, '48');
+    tasks[0] = rateTask(30);
+    nativeEvent('queueChanged');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('保留我的修改'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保留我的修改'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存限速'));
+    await tester.pumpAndSettle();
+    expect(engine.sent.last, ['limit', 'x', '48', '--if-rate', '30']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'details distinguish pending, failed, off-page, completed and removed',
+    (tester) async {
+      final tasks = [rateTask(10)];
+      final engine = await launch(tester, tasks);
+      final pending = engine.wait = Completer<void>();
+      await tester.tap(find.text('case.zip'));
+      await tester.pumpAndSettle();
+      expect(find.text('正在加载下载详情…'), findsOneWidget);
+      expect(find.text('保存限速'), findsNothing);
+      engine.failure = (l) => l.errorReadQueue;
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('无法读取下载队列'), findsWidgets);
+      expect(find.text('此下载记录已移除。'), findsNothing);
+      expect(find.text('取消下载'), findsNothing);
+      engine.failure = null;
+      tasks.insertAll(
+        0,
+        List.generate(
+          QueueView.pageSize,
+          (i) => DownloadTask(id: 'job$i', name: 'file$i', state: 'completed'),
+        ),
+      );
+      nativeEvent('queueChanged');
+      await tester.pumpAndSettle();
+      expect(find.text('保存限速'), findsOneWidget);
+      expect(find.text('取消下载'), findsOneWidget);
+      tasks.last = rateTask(10, state: 'completed');
+      nativeEvent('queueChanged');
+      await tester.pumpAndSettle();
+      expect(find.text('保存限速'), findsNothing);
+      expect(find.text('取消下载'), findsNothing);
+      expect(find.text('此下载记录已移除。'), findsNothing);
+      tasks.removeLast();
+      nativeEvent('queueChanged');
+      await tester.pumpAndSettle();
+      expect(find.text('此下载记录已移除。'), findsOneWidget);
+      expect(find.text('保存限速'), findsNothing);
+      expect(find.text('取消下载'), findsNothing);
+      expect(engine.sent, [
+        ['start'],
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('reopened paused details wait for this dialog’s own read', (
+    tester,
+  ) async {
+    final tasks = [rateTask(10, state: 'paused')];
+    final engine = await launch(tester, tasks);
+    await tester.tap(find.text('case.zip'));
+    await tester.pumpAndSettle();
+    expect(find.text('保存限速'), findsOneWidget);
+    final old = engine.wait = Completer<void>();
+    nativeEvent('queueChanged');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+
+    final fresh = engine.wait = Completer<void>();
+    await tester.tap(find.text('case.zip'));
+    await tester.pumpAndSettle();
+    void expectLoading() {
+      expect(find.text('正在加载下载详情…'), findsOneWidget);
+      expect(find.text('保存限速'), findsNothing);
+      expect(find.text('取消下载'), findsNothing);
+    }
+
+    expectLoading();
+    old.complete();
+    await tester.pumpAndSettle();
+    expectLoading();
+    tasks.clear();
+    fresh.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('此下载记录已移除。'), findsOneWidget);
+    expect(find.text('保存限速'), findsNothing);
+    expect(find.text('取消下载'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a fresh same reply unlocks reopened details without a delta', (
+    tester,
+  ) async {
+    final tasks = [rateTask(12, state: 'paused')];
+    final engine = await launch(tester, tasks);
+    engine.repeatedReply = QueueSnapshot(
+      tasks: tasks,
+      focus: tasks.single,
+      focusId: tasks.single.id,
+      matched: 1,
+      counts: const [1, 0, 1, 0, 0],
+    );
+    await tester.tap(find.text('case.zip'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    final pending = engine.wait = Completer<void>();
+    await tester.tap(find.text('case.zip'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在加载下载详情…'), findsOneWidget);
+    expect(find.text('保存限速'), findsNothing);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('保存限速'), findsOneWidget);
+    expect(find.text('取消下载'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a publish conflict offers resume from both row and details', (
+    tester,
+  ) async {
+    const task = DownloadTask(
+      id: 'x',
+      name: 'case.zip',
+      state: 'failed',
+      done: 100,
+      size: 100,
+      resumable: true,
+      canRepublish: true,
+    );
+    final engine = await launch(tester, [task]);
+    await tester.tap(find.byTooltip('重新发布已下载的文件'));
+    await tester.pumpAndSettle();
+    expect(engine.sent.last, ['resume', 'x']);
+    await tester.tap(find.text(task.name));
+    await tester.pumpAndSettle();
+    expect(find.text('更换下载链接'), findsNothing);
+    expect(find.text('从头重试'), findsOneWidget);
+    await tester.ensureVisible(find.text('重新发布已下载的文件'));
+    await tester.tap(find.text('重新发布已下载的文件'));
+    await tester.pumpAndSettle();
+    expect(engine.sent, [
+      ['start'],
+      ['resume', 'x'],
+      ['resume', 'x'],
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'pending pause rebuilds only the target row on submit and release',
+    (tester) async {
+      final tasks = List.generate(
+        QueueView.pageSize,
+        (i) => DownloadTask(
+          id: 't$i',
+          name: 'file-$i.zip',
+          state: 'running',
+          done: 1,
+          size: 100,
+          resumable: true,
+        ),
+      );
+      final engine = await launch(tester, tasks, size: const Size(1160, 1100));
+      final rows = find.byType(TransferRow);
+      final mounted = rows.evaluate().length;
+      expect(mounted, greaterThan(1));
+      final batch = tester.widget(find.text('全部暂停'));
+      final header = tester.widget(find.byKey(const Key('search')));
+      final pending = engine.wait = Completer<void>();
+      final built = <String>[];
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, once) {
+        previous?.call(element, once);
+        final widget = element.widget;
+        if (widget is TransferRow) built.add(widget.task.id);
+      };
+      try {
+        TransferRow first() => tester.widget<TransferRow>(rows.first);
+        first().onCommand('pause');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(first().actionPending, isTrue);
+        final submitted = built.toList();
+        built.clear();
+        pending.complete();
+        await tester.pumpAndSettle();
+        expect(first().actionPending, isFalse);
+        expect(engine.sent, [
+          ['start'],
+          ['pause', 't0'],
+        ]);
+        expect(
+          [submitted, built],
+          [
+            ['t0'],
+            ['t0'],
+          ],
+          reason: '$mounted mounted rows',
+        );
+        expect(tester.widget(find.text('全部暂停')), same(batch));
+        expect(tester.widget(find.byKey(const Key('search'))), same(header));
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+        if (!pending.isCompleted) pending.complete();
+        await tester.pumpWidget(const SizedBox());
+      }
+    },
+  );
+
+  testWidgets(
+    'ten pause taps submit once, and errors release the pending action',
+    (tester) async {
+      final engine = await launch(tester, [sample.first]);
+      final pending = engine.wait = Completer<void>();
+      final pause = tester.getCenter(find.byTooltip('暂停'));
+      for (var i = 0; i < 10; i++) {
+        await tester.tapAt(pause);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('任务详情'), findsNothing);
+      expect(engine.sent, [
+        ['start'],
+        ['pause', 'a'],
+      ]);
+      pending.completeError(StateError('temporary failure'));
+      await tester.pumpAndSettle();
+      engine.wait = null;
+      expect(find.textContaining('无法读取下载队列'), findsOneWidget);
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pumpAndSettle();
+      expect(engine.sent, [
+        ['start'],
+        ['pause', 'a'],
+        ['pause', 'a'],
+      ]);
+      expect(find.textContaining('无法读取下载队列'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'pending controls preserve reversals and separate IDs and batches',
+    (tester) async {
+      final engine = await launch(tester, [sample.first, rateTask(1)]);
+      final pending = engine.wait = Completer<void>();
+      final a = tester.widget<TransferRow>(find.byKey(const ValueKey('a')));
+      final x = tester.widget<TransferRow>(find.byKey(const ValueKey('x')));
+      a.onCommand('pause');
+      x.onCommand('pause');
+      a.onCommand('pause');
+      a.onCommand('resume');
+      a.onCommand('pause');
+      a.onCommand('pause');
+      await tester.tap(find.text('全部暂停'));
+      await tester.tap(find.text('全部暂停'));
+      await tester.pump();
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(engine.sent, [
+        ['start'],
+        ['pause', 'a'],
+        ['pause', 'x'],
+        ['resume', 'a'],
+        ['pause', 'a'],
+        ['pause-all'],
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('retry confirms progress gained while details were open', (
+    tester,
+  ) async {
+    final tasks = [
+      const DownloadTask(
+        id: 'job',
+        name: 'file.bin',
+        state: 'running',
+        size: 1000,
+      ),
+    ];
+    final engine = await launch(tester, tasks);
+    await tester.tap(find.text('file.bin'));
+    await tester.pumpAndSettle();
+    tasks[0] = const DownloadTask(
+      id: 'job',
+      name: 'file.bin',
+      state: 'paused',
+      size: 1000,
+      done: 600,
+      resumable: true,
+    );
+    nativeEvent('queueChanged');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('从头重试'));
+    await tester.tap(find.text('从头重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('从头重试？'), findsOneWidget);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(engine.sent, [
+      ['start'],
+    ]);
+    await tester.tap(find.byTooltip('继续'));
+    await tester.pumpAndSettle();
+    expect(engine.sent.last, ['resume', 'job']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('retry asks even at zero bytes and sends once on approval', (
+    tester,
+  ) async {
+    final engine = await launch(tester, const [
+      DownloadTask(id: 'job', name: 'file.bin', state: 'failed'),
+    ]);
+    await tester.tap(find.byTooltip('从头重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('从头重试？'), findsOneWidget);
+    expect(engine.sent, [
+      ['start'],
+    ]);
+    await tester.tap(find.text('从头重试'));
+    await tester.pumpAndSettle();
+    expect(engine.sent, [
+      ['start'],
+      ['retry', 'job'],
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('paused rows show the reason only when supplied', (tester) async {
+    await launch(tester, [
+      DownloadTask.fromJson({
+        'id': 'full',
+        'name': 'disk.bin',
+        'state': 'paused',
+        'error': 'Not enough disk space. Free space and resume.',
+      }),
+      const DownloadTask(id: 'manual', name: 'user.bin', state: 'paused'),
+    ]);
+    const reason = '磁盘空间不足，释放空间后可继续。';
+    expect(find.text(reason), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('full')),
+        matching: find.text(reason),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('disk.bin'));
+    await tester.pumpAndSettle();
+    expect(find.text(reason), findsNWidgets(2));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'details fetch the focused byte map immediately and protect replacement links',
     (tester) async {
@@ -996,7 +1416,24 @@ void main() {
       nativeEvent('queueChanged');
       await tester.pumpAndSettle();
       expect(engine.views.length, before + 1);
+      await tester.tap(find.text(file.name));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('验证遵循任务限速'), findsOneWidget);
+      expect(find.text('从头重试'), findsNothing);
+      expect(find.text('更换下载链接'), findsNothing);
+      expect(find.text('取消下载'), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('detailsRate')), '42');
+      await tester.tap(find.text('保存限速'));
+      await tester.pumpAndSettle();
+      expect(engine.sent.last, ['limit', file.id, '42', '--if-rate', '0']);
+      await tester.tap(find.text(file.name));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('验证遵循任务限速'), findsOneWidget);
       pending.complete((AppLocalizations l) => l.replaceInvalid);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('验证遵循任务限速'), findsNothing);
+      expect(find.text('更换下载链接'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
       await tester.pumpAndSettle();
       expect(find.textContaining('新链接与原文件不匹配'), findsOneWidget);
       expect(find.text('正在验证新链接'), findsNothing);
@@ -1150,6 +1587,42 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'handoff blocks controls and shortcuts, then resyncs after failure',
+    (tester) async {
+      final ready = Completer<VoidCallback>();
+      final engine = await launch(tester, [
+        sample.first,
+      ], trayStarter: (_, _) => ready.future);
+      await chooseTray(tester);
+      final reads = engine.views.length;
+      expect(find.text('正在转入系统托盘…'), findsOneWidget);
+      expect(find.byTooltip('暂停').hitTestable(), findsNothing);
+      await tester.tapAt(tester.getCenter(find.byTooltip('暂停')));
+      await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      nativeEvent('queueChanged');
+      await tester.pumpAndSettle();
+      expect(engine.sent, [
+        ['start'],
+      ]);
+      expect(engine.views.length, reads);
+      ready.completeError(
+        PlatformException(code: 'tray', message: 'registration failed'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('正在转入系统托盘…'), findsNothing);
+      expect(engine.views.length, reads + 1);
+      expect(engine.views.last.force, isTrue);
+      await tester.tap(find.byTooltip('暂停'));
+      await tester.pumpAndSettle();
+      expect(engine.sent.last, ['pause', 'a']);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('failed exit cancels handoff and reopens the reader', (
     tester,
   ) async {
@@ -1228,6 +1701,20 @@ void main() {
     slow.complete();
     await tester.pumpAndSettle();
     expect(engine.views.length, before + 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('late session diagnostics do not refresh the queue', (
+    tester,
+  ) async {
+    final diagnostics = _ProbeDiagnostics();
+    final engine = await launch(tester, const [], diagnostics: diagnostics);
+    final before = diagnostics.checks;
+    final views = engine.views.length;
+    nativeEvent('diagnosticsChanged');
+    await tester.pumpAndSettle();
+    expect(diagnostics.checks, before + 1);
+    expect(engine.views.length, views);
     await tester.pumpWidget(const SizedBox());
   });
 

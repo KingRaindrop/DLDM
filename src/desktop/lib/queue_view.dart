@@ -12,11 +12,13 @@ class TransferRow extends StatelessWidget {
     required this.onCommand,
     required this.scanningId,
     this.relinking = false,
+    this.actionPending = false,
   });
   final DownloadTask task;
   final ValueChanged<String> onCommand;
   final String? scanningId;
   final bool relinking;
+  final bool actionPending;
   bool get scanning => scanningId == task.id;
 
   RoundedRectangleBorder _menuShape(BuildContext context) =>
@@ -110,6 +112,10 @@ class TransferRow extends StatelessWidget {
         : c.onSurfaceVariant;
     final (icon, label) = switch (t.action) {
       'pause' => (Icons.pause_rounded, l10n.rowPause),
+      'resume' when t.canRepublish => (
+        Icons.save_alt_rounded,
+        l10n.rowRepublish,
+      ),
       'resume' => (Icons.play_arrow_rounded, l10n.rowResume),
       'retry' => (Icons.refresh_rounded, l10n.rowRetry),
       _ => (Icons.folder_open_outlined, l10n.rowOpenFolder),
@@ -131,12 +137,16 @@ class TransferRow extends StatelessWidget {
         : scanning
         ? l10n.rowScanning
         : t.localizedStatus(l10n);
-    final error = failed && !relinking ? t.localizedError(l10n) : '';
+    final error = (failed || t.state == 'paused') && !relinking
+        ? t.localizedError(l10n)
+        : '';
+    final indeterminate = t.state == 'probing' || t.state == 'running';
     return Material(
       color: c.surfaceContainerLow,
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
-        onTap: () => onCommand('details'),
+        // A disabled button otherwise lets rapid taps open the row's dialog.
+        onTap: actionPending ? null : () => onCommand('details'),
         onSecondaryTapUp: complete || t.canClear
             ? (event) => _showContextMenu(context, event.globalPosition)
             : null,
@@ -201,7 +211,7 @@ class TransferRow extends StatelessWidget {
                     if (!complete) ...[
                       const SizedBox(height: 11),
                       LinearProgressIndicator(
-                        value: fraction ?? (t.isActive ? null : 0),
+                        value: fraction ?? (indeterminate ? null : 0),
                         minHeight: 6,
                         borderRadius: BorderRadius.circular(6),
                         color: t.isActive ? null : tint,
@@ -226,13 +236,16 @@ class TransferRow extends StatelessWidget {
                             constraints: BoxConstraints(
                               maxWidth: narrow ? 156 : 240,
                             ),
-                            child: Text(
-                              speed,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: tint,
-                                fontWeight: FontWeight.w500,
+                            child: Tooltip(
+                              message: t.verifying ? l10n.verificationHint : '',
+                              child: Text(
+                                speed,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tint,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
                           ),
@@ -254,15 +267,16 @@ class TransferRow extends StatelessWidget {
               ),
               SizedBox(width: narrow ? 4 : 20),
               IconButton.filledTonal(
-                tooltip: label,
+                tooltip: relinking ? l10n.replaceWorking : label,
                 icon: Icon(
                   relinking ? Icons.hourglass_top_rounded : icon,
                   size: 21,
                 ),
-                onPressed: relinking ? null : () => onCommand(t.action),
+                onPressed: relinking || actionPending
+                    ? null
+                    : () => onCommand(t.action),
               ),
               PopupMenuButton<String>(
-                enabled: !relinking,
                 tooltip: l10n.rowMore,
                 shape: _menuShape(context),
                 elevation: 0,
@@ -285,7 +299,7 @@ class TransferRow extends StatelessWidget {
                           value: 'folder',
                           child: Text(l10n.rowOpenLocation),
                         ),
-                        if (t.canReplaceLink)
+                        if (t.canReplaceLink && !relinking)
                           PopupMenuItem(
                             value: 'relink',
                             child: Text(l10n.rowReplaceLink),
@@ -295,7 +309,8 @@ class TransferRow extends StatelessWidget {
                             value: 'clear',
                             child: Text(l10n.clearRecord),
                           ),
-                        if (t.state == 'failed' || t.state == 'paused')
+                        if (!relinking &&
+                            (t.state == 'failed' || t.state == 'paused'))
                           PopupMenuItem(
                             value: 'retry',
                             child: Text(l10n.rowRetry),
@@ -471,7 +486,8 @@ class _Inbox extends CustomPainter {
   // highlights while matching the hue and chroma of the active theme.
   Color paintColor(int value) {
     final source = Color(value);
-    if (accent == const Color(0xffffb434) || accent == const Color(0xffffc15c)) {
+    if (accent == const Color(0xffffb434) ||
+        accent == const Color(0xffffc15c)) {
       return source;
     }
     final hsl = HSLColor.fromColor(source);

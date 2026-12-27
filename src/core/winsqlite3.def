@@ -15,3 +15,4 @@ sqlite3_bind_int64
 sqlite3_changes
 sqlite3_busy_timeout
 sqlite3_exec
+sqlite3_win32_set_directory8

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+
 /// Serialized, line-delimited requests to the read-only view process.
 class ViewPipe {
   ViewPipe(
@@ -101,6 +103,7 @@ class _Session {
   // Parse directly from the UTF-8 pipe. A page with non-ASCII filenames
   // would otherwise need a second, UTF-16 copy of the entire response.
   static final _json = const Utf8Decoder().fuse(const JsonDecoder());
+  static final _unchanged = utf8.encode('{"ok":true,"same":true}\n');
 
   _Session(this.child) {
     _stdout = child.stdout.listen(_read, onDone: stop, onError: _failed);
@@ -111,11 +114,19 @@ class _Session {
   final Process child;
   late final StreamSubscription<List<int>> _stdout, _stderr;
   final _bytes = BytesBuilder(copy: false);
+  Map<String, Object>? _lastQuery;
+  Uint8List? _lastMessage;
   Completer<Map<String, dynamic>>? _reply;
   Future<void>? _stopping;
   bool get stopped => _stopping != null;
 
-  Future<Map<String, dynamic>> exchange(Map<String, Object> query) {
+  Uint8List _encode(Map<String, Object> query) {
+    // Polls must still visit the reader. Reuse only the wire representation
+    // of our private, scalar-only snapshot, never a cached database answer.
+    final reusable = query.values.every(
+      (value) => value is String || value is int || value is bool,
+    );
+    if (reusable && mapEquals(query, _lastQuery)) return _lastMessage!;
     final String encoded;
     try {
       encoded = jsonEncode(query);
@@ -126,6 +137,13 @@ class _Session {
     if (message.length > 64 * 1024) {
       throw const FormatException('View query too long');
     }
+    _lastQuery = reusable ? query : null;
+    _lastMessage = reusable ? message : null;
+    return message;
+  }
+
+  Future<Map<String, dynamic>> exchange(Map<String, Object> query) {
+    final message = _encode(query);
     final reply = _reply = Completer<Map<String, dynamic>>();
     try {
       child.stdin.add(message);
@@ -146,6 +164,13 @@ class _Session {
         _bytes.length + chunk.length > 8 * 1024 * 1024 ||
         (lf >= 0 && lf != chunk.length - 1)) {
       unawaited(stop());
+      return;
+    }
+    // The engine emits this exact line for a stable queue. Any other line,
+    // including a split reply or a different JSON layout, uses the decoder.
+    if (_bytes.isEmpty && listEquals(chunk, _unchanged)) {
+      _reply = null;
+      reply.complete(const {'ok': true, 'same': true});
       return;
     }
     _bytes.add(chunk);

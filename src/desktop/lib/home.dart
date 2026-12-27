@@ -67,17 +67,66 @@ class _QueuedRead {
   bool force;
 }
 
+// Only mounted rows subscribe. A different verb supersedes a prior command,
+// so completion of an older request must not release its replacement.
+class _PendingActions extends ChangeNotifier {
+  final _entries = <String, ({String verb, Object token})>{};
+  final batch = ValueNotifier<String?>(null);
+
+  bool pending(DownloadTask? task) =>
+      task != null &&
+      _entries.isNotEmpty &&
+      _entries[task.id]?.verb == task.action;
+
+  Object? begin(String id, String verb) {
+    if (_entries[id]?.verb == verb) return null;
+    final token = Object();
+    if (id.isEmpty) {
+      _entries.removeWhere((_, value) => value.verb != verb);
+    } else if (batch.value != verb) {
+      _entries.remove('');
+    }
+    _entries[id] = (verb: verb, token: token);
+    batch.value = _entries['']?.verb;
+    notifyListeners();
+    return token;
+  }
+
+  void finish(String id, Object token) {
+    if (_entries[id]?.token != token) return;
+    _entries.remove(id);
+    if (id.isEmpty) {
+      batch.value = null;
+    } else {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    batch.dispose();
+    super.dispose();
+  }
+}
+
 class _DownloadHomeState extends State<DownloadHome> {
   final search = TextEditingController();
   final focus = FocusNode();
   final source = ValueNotifier(const QueueSnapshot());
+  // A dialog may reopen the same ID while the previous read is still in
+  // flight. Only a read started for this opening can enable its controls.
+  final _details = ValueNotifier(const QueueSnapshot());
+  int _detailsGeneration = 0;
   QueueSnapshot get queue => source.value;
   _Group group = _Group.all;
   final history = SpeedHistory();
+  final _inFlight = _PendingActions();
   Timer? timer, debounce, standby;
   bool loading = true, closing = false, hidden = false, handingOff = false;
   late final AppLifecycleListener lifecycle;
-  String? scanningId, relinkingId;
+  String? scanningId;
+  final _relink = ValueNotifier<String?>(null);
+  String? get relinkingId => _relink.value;
   String filter = '', detail = '';
   String rawSearch = '';
   int page = 0, revision = 0, displayed = -1, pending = 0;
@@ -103,6 +152,9 @@ class _DownloadHomeState extends State<DownloadHome> {
     search.addListener(_searchChanged);
     windows.setMethodCallHandler((call) async {
       if (call.method == 'windowHidden') _visibility(call.arguments as bool);
+      if (call.method == 'diagnosticsChanged') {
+        await widget.diagnostics?.checkNative();
+      }
       if (call.method == 'queueChanged' && !hidden && !handingOff) {
         _checkMarkers = true;
         unawaited(_refresh());
@@ -268,24 +320,33 @@ class _DownloadHomeState extends State<DownloadHome> {
           unawaited(widget.diagnostics?.checkNative());
         }
         final current = revision;
-        final next = await widget.engine.refresh(
-          commands,
-          proxy,
-          QueueView(
-            group: group.name,
-            page: page,
-            search: filter,
-            focus: detail,
-            force: read?.force ?? force,
-            confirmPause: confirmPause,
-          ),
-        );
+        final generation = _detailsGeneration;
+        final next = await widget.engine
+            .refresh(
+              commands,
+              proxy,
+              QueueView(
+                group: group.name,
+                page: page,
+                search: filter,
+                focus: detail,
+                force: read?.force ?? force,
+                confirmPause: confirmPause,
+              ),
+            )
+            .onError<Object>(
+              (_, _) => queue.withError((l) => l.errorReadQueue),
+            );
         if (!mounted) return;
         if (current != revision) {
           if (commands.isNotEmpty && next.failure != null) {
             inform(context, next.localizedError(context.l10n));
           }
           return;
+        }
+        if (detail.isNotEmpty && generation == _detailsGeneration) {
+          // A valid "same" reply can reuse the identical snapshot.
+          _details.value = next;
         }
         final previous = queue;
         if (!loading && identical(previous, next) && displayed == current) {
@@ -333,6 +394,9 @@ class _DownloadHomeState extends State<DownloadHome> {
     search.dispose();
     focus.dispose();
     source.dispose();
+    _details.dispose();
+    _inFlight.dispose();
+    _relink.dispose();
     history.dispose();
     super.dispose();
   }
@@ -426,7 +490,7 @@ class _DownloadHomeState extends State<DownloadHome> {
       inform(context, context.l10n.scanWait);
       return;
     }
-    handingOff = true;
+    setState(() => handingOff = true);
     timer?.cancel();
     standby?.cancel();
     debounce?.cancel();
@@ -445,8 +509,12 @@ class _DownloadHomeState extends State<DownloadHome> {
       if (mounted) await windows.invokeMethod<void>('exitApp');
     } on Object {
       cancel?.call();
-      handingOff = false;
-      if (mounted) _schedule();
+      if (mounted) {
+        setState(() => handingOff = false);
+        _select(group, page, false);
+        _checkMarkers = true;
+        await _refresh(const [], null, true);
+      }
       rethrow;
     }
   }
@@ -482,31 +550,47 @@ class _DownloadHomeState extends State<DownloadHome> {
     if (mounted) _forceRefresh();
   }
 
-  Future<bool> _pause([DownloadTask? task]) async {
-    var accepted = true;
-    await _refresh(
-      [
-        if (task == null) ['pause-all'] else ['pause', task.id],
-      ],
-      null,
-      false,
-      (count) async {
-        if (!mounted || hidden || !atHome) return accepted = false;
-        final l = context.l10n;
-        final proceed = await confirm(
-          context,
-          l.pauseUnsafeTitle,
-          task == null
-              ? l.pauseUnsafeBatch(count)
-              : '${task.name}\n${l.pauseUnsafeMessage}',
-          l.pauseAnyway,
-        );
-        accepted = proceed && mounted;
-        return accepted;
-      },
-    );
-    return accepted;
+  Future<bool> _submit(
+    String id,
+    String verb,
+    Future<bool> Function() run,
+  ) async {
+    if (handingOff || !mounted) return false;
+    final token = _inFlight.begin(id, verb);
+    if (token == null) return false;
+    try {
+      return await run();
+    } finally {
+      if (mounted) _inFlight.finish(id, token);
+    }
   }
+
+  Future<bool> _pause([DownloadTask? task]) =>
+      _submit(task?.id ?? '', 'pause', () async {
+        var accepted = true;
+        await _refresh(
+          [
+            if (task == null) ['pause-all'] else ['pause', task.id],
+          ],
+          null,
+          false,
+          (count) async {
+            if (!mounted || hidden || !atHome) return accepted = false;
+            final l = context.l10n;
+            final proceed = await confirm(
+              context,
+              l.pauseUnsafeTitle,
+              task == null
+                  ? l.pauseUnsafeBatch(count)
+                  : '${task.name}\n${l.pauseUnsafeMessage}',
+              l.pauseAnyway,
+            );
+            accepted = proceed && mounted;
+            return accepted;
+          },
+        );
+        return accepted;
+      });
 
   Future<bool> _batch(bool pause) async {
     if (pause) return _pause();
@@ -514,10 +598,12 @@ class _DownloadHomeState extends State<DownloadHome> {
       inform(context, context.l10n.replaceWait);
       return false;
     }
-    await _refresh(const [
-      ['resume-all'],
-    ]);
-    return true;
+    return _submit('', 'resume', () async {
+      await _refresh(const [
+        ['resume-all'],
+      ]);
+      return true;
+    });
   }
 
   Future<void> _manageRecords() async {
@@ -542,6 +628,7 @@ class _DownloadHomeState extends State<DownloadHome> {
   }
 
   Future<void> _command(DownloadTask t, String command) async {
+    if (handingOff) return;
     if (command == 'clear') {
       if (!t.canClear || !atHome || closing) return;
       final l = context.l10n;
@@ -559,7 +646,10 @@ class _DownloadHomeState extends State<DownloadHome> {
       return;
     }
     if (command == 'folder') return openFolder(context, t.path);
-    if (t.id == relinkingId) {
+    if (t.id == relinkingId &&
+        command != 'details' &&
+        command != 'limit' &&
+        command != 'cancel') {
       inform(context, context.l10n.replaceWait);
       return;
     }
@@ -584,12 +674,18 @@ class _DownloadHomeState extends State<DownloadHome> {
     List<String> args = [command, t.id];
     if (command == 'details' || command == 'limit') {
       detail = t.id;
+      _detailsGeneration++;
+      _details.value = const QueueSnapshot();
       // The range map is sent only for the selected task. Fetch it now
       // rather than waiting for the next fallback timer on paused tasks.
       unawaited(_refresh());
       final result = await showDialog<List<String>>(
         context: context,
-        builder: (context) => TaskDetails(task: t, source: source),
+        builder: (context) => ValueListenableBuilder<String?>(
+          valueListenable: _relink,
+          builder: (_, id, _) =>
+              TaskDetails(task: t, source: _details, relinking: t.id == id),
+        ),
       );
       detail = '';
       if (result == null || !mounted) return;
@@ -608,19 +704,20 @@ class _DownloadHomeState extends State<DownloadHome> {
         builder: (context) => ReplaceLinkDialog(name: t.name),
       );
       if (!mounted || replacement == null) return;
-      setState(() => relinkingId = t.id);
+      setState(() => _relink.value = t.id);
       try {
         final failure = await widget.engine.relink(t.id, replacement);
         if (!mounted) return;
         if (failure != null) inform(context, failure(context.l10n));
       } finally {
         if (mounted) {
-          setState(() => relinkingId = null);
+          setState(() => _relink.value = null);
           if (!hidden) await _refresh();
         }
       }
       return;
-    } else if (args.first == 'retry' && t.done > 0) {
+    } else if (args.first == 'retry') {
+      // A task can gain a checkpoint while its details dialog is open.
       if (!await confirm(
         context,
         context.l10n.retryTitle,
@@ -639,11 +736,40 @@ class _DownloadHomeState extends State<DownloadHome> {
         return;
       }
     }
-    if (mounted) await _refresh([args]);
+    if (!mounted) return;
+    if (args.first == 'limit') {
+      await _refresh([args]);
+      return;
+    }
+    await _submit(t.id, args.first, () async {
+      await _refresh([args]);
+      return true;
+    });
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      ExcludeFocus(excluding: handingOff, child: _content(context)),
+      if (handingOff) ...[
+        const ModalBarrier(dismissible: false, color: Colors.black38),
+        Center(
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(context.l10n.trayPending),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ],
+  );
+
+  Widget _content(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 850;
     final narrow = width < 700;
@@ -653,7 +779,7 @@ class _DownloadHomeState extends State<DownloadHome> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyN, control: true): _newTask,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
-          if (!atHome) return;
+          if (!atHome || handingOff) return;
           focus.requestFocus();
           search.selection = TextSelection(
             baseOffset: 0,
@@ -805,6 +931,7 @@ class _DownloadHomeState extends State<DownloadHome> {
                                   source: source,
                                   scanningId: scanningId,
                                   relinkingId: relinkingId,
+                                  actions: _inFlight,
                                   onCommand: _command,
                                 ),
                         ),
@@ -836,18 +963,26 @@ class _DownloadHomeState extends State<DownloadHome> {
                                 ),
                               ),
                               if (active || counts[2] > 0)
-                                TextButton.icon(
-                                  onPressed: () => _batch(active),
-                                  icon: Icon(
-                                    active
-                                        ? Icons.pause_rounded
-                                        : Icons.play_arrow_rounded,
-                                  ),
-                                  label: Text(
-                                    active
-                                        ? context.l10n.pauseAll
-                                        : context.l10n.resumeAll,
-                                  ),
+                                ValueListenableBuilder<String?>(
+                                  valueListenable: _inFlight.batch,
+                                  builder: (context, verb, _) =>
+                                      TextButton.icon(
+                                        onPressed:
+                                            verb ==
+                                                (active ? 'pause' : 'resume')
+                                            ? null
+                                            : () => _batch(active),
+                                        icon: Icon(
+                                          active
+                                              ? Icons.pause_rounded
+                                              : Icons.play_arrow_rounded,
+                                        ),
+                                        label: Text(
+                                          active
+                                              ? context.l10n.pauseAll
+                                              : context.l10n.resumeAll,
+                                        ),
+                                      ),
                                 ),
                             ],
                           ),
@@ -1096,10 +1231,12 @@ class _Rows extends StatelessWidget {
     required this.source,
     required this.scanningId,
     required this.relinkingId,
+    required this.actions,
     required this.onCommand,
   });
   final ValueNotifier<QueueSnapshot> source;
   final String? scanningId, relinkingId;
+  final _PendingActions actions;
   final void Function(DownloadTask, String) onCommand;
   @override
   Widget build(BuildContext context) => ListView.builder(
@@ -1129,12 +1266,15 @@ class _RowSlotState extends State<_RowSlot> {
   DownloadTask? get current =>
       widget.list.source.value.tasks.elementAtOrNull(widget.index);
   late DownloadTask? task;
+  late bool actionPending;
 
   @override
   void initState() {
     super.initState();
     widget.list.source.addListener(_changed);
+    widget.list.actions.addListener(_changed);
     task = current;
+    actionPending = widget.list.actions.pending(task);
   }
 
   @override
@@ -1144,17 +1284,28 @@ class _RowSlotState extends State<_RowSlot> {
       oldWidget.list.source.removeListener(_changed);
       widget.list.source.addListener(_changed);
     }
+    if (oldWidget.list.actions != widget.list.actions) {
+      oldWidget.list.actions.removeListener(_changed);
+      widget.list.actions.addListener(_changed);
+    }
     task = current;
+    actionPending = widget.list.actions.pending(task);
   }
 
   void _changed() {
     final next = current;
-    if (!identical(next, task)) setState(() => task = next);
+    final pending = widget.list.actions.pending(next);
+    if (identical(next, task) && actionPending == pending) return;
+    setState(() {
+      task = next;
+      actionPending = pending;
+    });
   }
 
   @override
   void dispose() {
     widget.list.source.removeListener(_changed);
+    widget.list.actions.removeListener(_changed);
     super.dispose();
   }
 
@@ -1167,6 +1318,7 @@ class _RowSlotState extends State<_RowSlot> {
       task: item,
       scanningId: widget.list.scanningId,
       relinking: item.id == widget.list.relinkingId,
+      actionPending: actionPending,
       onCommand: (command) => widget.list.onCommand(item, command),
     );
   }

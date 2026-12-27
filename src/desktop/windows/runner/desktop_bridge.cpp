@@ -11,6 +11,7 @@
 
 #include "defender_scan.h"
 #include "resource.h"
+#include "session_note.h"
 #undef GetObject
 #include "../../../App/BrowserHost.h"
 #include "../../../download_defaults.h"
@@ -20,6 +21,12 @@ using Value = flutter::EncodableValue;
 const UINT kQueueChanged = RegisterWindowMessageW(L"DLDM.QueueChanged.v1");
 
 constexpr UINT kScanFinished = WM_APP + 94;
+constexpr UINT_PTR kSessionCheck = 0x444C444D;
+constexpr UINT kSessionReady = WM_APP + 97;
+
+void CALLBACK SessionReady(void* context, BOOLEAN) {
+  PostMessageW(static_cast<HWND>(context), kSessionReady, 0, 0);
+}
 
 void BrowseFolder(HWND owner, const std::string& title, const std::string& ok,
                   flutter::MethodResult<>* result) {
@@ -128,6 +135,22 @@ DesktopBridge::DesktopBridge(HWND window, flutter::BinaryMessenger* messenger)
         }
       });
   // A pool wait posts back to the UI thread. No Dart callback runs off-thread.
+  namespace session = dldm::session_note;
+  session::joinEstablished();
+  if (session::deferredJoin) {
+    if (!RegisterWaitForSingleObject(&session_wait_, session::pendingProbe, SessionReady,
+                                     window_, 3000, WT_EXECUTEONLYONCE)) {
+      session_wait_ = nullptr;
+      session::enroll();
+    }
+  } else {
+    session::checkOverlap();
+    if (session::joinedDesktop) {
+      session_check_ = SetTimer(window_, kSessionCheck, 1900, nullptr) != 0;
+    }
+    if (!session_check_) session::completeProbe();
+  }
+  if (!session_check_ && !session_wait_) session::establish();
   SetPropW(window_, queue_name_.c_str(), window_);
   queue_event_ = CreateEventW(nullptr, FALSE, FALSE, queue_name_.c_str());
   if (queue_event_ && kQueueChanged &&
@@ -137,7 +160,16 @@ DesktopBridge::DesktopBridge(HWND window, flutter::BinaryMessenger* messenger)
   }
 }
 
+void DesktopBridge::FinishSessionCheck() {
+  if (session_wait_) {
+    UnregisterWaitEx(session_wait_, INVALID_HANDLE_VALUE);
+    session_wait_ = nullptr;
+  }
+}
+
 DesktopBridge::~DesktopBridge() {
+  FinishSessionCheck();
+  if (session_check_) KillTimer(window_, kSessionCheck);
   RemovePropW(window_, queue_name_.c_str());
   if (queue_wait_) UnregisterWaitEx(queue_wait_, INVALID_HANDLE_VALUE);
   if (queue_event_) CloseHandle(queue_event_);
@@ -239,6 +271,26 @@ void DesktopBridge::HandleCall(const flutter::MethodCall<>& call,
 }
 
 bool DesktopBridge::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
+  if (message == kSessionReady && session_wait_) {
+    FinishSessionCheck();
+    dldm::session_note::enroll();
+    dldm::session_note::establish();
+    if (dldm::session_note::createdNote && !exiting_) {
+      channel_.InvokeMethod("diagnosticsChanged", nullptr);
+    }
+    return true;
+  }
+  if (message == WM_TIMER && wparam == kSessionCheck && session_check_) {
+    KillTimer(window_, kSessionCheck);
+    session_check_ = false;
+    const bool recovered = dldm::session_note::checkOverlap();
+    dldm::session_note::completeProbe();
+    dldm::session_note::establish();
+    if (recovered && !exiting_) {
+      channel_.InvokeMethod("diagnosticsChanged", nullptr);
+    }
+    return true;
+  }
   if (kQueueChanged && message == kQueueChanged) {
     if (!hidden_ && !exiting_) channel_.InvokeMethod("queueChanged", nullptr);
     return true;

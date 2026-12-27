@@ -37,14 +37,15 @@ The optional path parameters above override toolchain discovery. Set `-RuntimeSo
 
 ## 测试 · Tests
 
-扩展测试使用 Node.js 内置测试运行器。引擎集成测试使用本地模拟服务器，完整套件另需 Python、cryptography 和 psutil。截图用例直接渲染 Flutter 控件和虚构任务。
+扩展测试使用 Node.js 内置测试运行器。引擎集成测试使用本地模拟服务器，完整套件另需 Python、cryptography、psutil 和 pywin32。截图用例直接渲染 Flutter 控件和虚构任务。
 
-Browser tests use the Node.js test runner. The full engine suite uses local fixtures and requires Python, cryptography and psutil. The screenshot test renders Flutter widgets with sample tasks.
+Browser tests use the Node.js test runner. The full engine suite uses local fixtures and requires Python, cryptography, psutil and pywin32. The screenshot test renders Flutter widgets with sample tasks.
 
 ```powershell
 node --test extensions/tests/*.test.js
 .\scripts\Test-Engine.ps1 -SchedulerOnly
 .\scripts\Test-Engine.ps1
+python -B tests/test_qa_desktop.py -v
 
 Push-Location src\desktop
 flutter test --no-pub --dart-define=README_SHOTS=true test/readme_preview_test.dart

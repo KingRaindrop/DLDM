@@ -903,20 +903,69 @@ class _RangePainter extends CustomPainter {
 }
 
 class TaskDetails extends StatefulWidget {
-  const TaskDetails({super.key, required this.task, required this.source});
+  const TaskDetails({
+    super.key,
+    required this.task,
+    required this.source,
+    this.relinking = false,
+  });
   final DownloadTask task;
   final ValueNotifier<QueueSnapshot> source;
+  final bool relinking;
   @override
   State<TaskDetails> createState() => _TaskDetailsState();
 }
 
 class _TaskDetailsState extends State<TaskDetails> {
-  late final rate = TextEditingController(
-    text: (widget.task.limit ~/ 1024).toString(),
-  );
+  late int baseRate = widget.task.limit ~/ 1024;
+  late final rate = TextEditingController(text: baseRate.toString());
   final form = GlobalKey<FormState>();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.source.addListener(_syncRate);
+    _syncRate();
+  }
+
+  // Only the response for this focused ID is authoritative. Running a new
+  // search or paging can remove the row without removing the download.
+  DownloadTask? _focused(QueueSnapshot queue) {
+    final task = queue.focus;
+    return queue.failure == null && task?.id == widget.task.id ? task : null;
+  }
+
+  void _syncRate() {
+    final task = _focused(widget.source.value);
+    if (task == null || task.isEnded) return;
+    final current = task.limit ~/ 1024;
+    if (current == baseRate) return;
+    if (rate.text == baseRate.toString() || rate.text == current.toString()) {
+      baseRate = current;
+      rate.text = current.toString();
+    }
+  }
+
+  void _save() {
+    final task = _focused(widget.source.value);
+    if (task == null ||
+        task.isEnded ||
+        task.limit ~/ 1024 != baseRate ||
+        form.currentState?.validate() != true) {
+      return;
+    }
+    Navigator.pop(context, [
+      'limit',
+      task.id,
+      rate.text.trim().isEmpty ? '0' : rate.text.trim(),
+      '--if-rate',
+      baseRate.toString(),
+    ]);
+  }
+
   @override
   void dispose() {
+    widget.source.removeListener(_syncRate);
     rate.dispose();
     super.dispose();
   }
@@ -926,12 +975,26 @@ class _TaskDetailsState extends State<TaskDetails> {
     valueListenable: widget.source,
     builder: (context, queue, child) {
       final l10n = context.l10n;
-      final t = queue.focus?.id == widget.task.id
-          ? queue.focus!
-          : queue.tasks.firstWhere(
-              (e) => e.id == widget.task.id,
-              orElse: () => widget.task,
-            );
+      final t = _focused(queue);
+      if (t == null) {
+        final message = queue.failure != null
+            ? queue.localizedError(l10n)
+            : queue.focusId == widget.task.id
+            ? l10n.detailsRemoved
+            : l10n.detailsLoading;
+        return AlertDialog(
+          title: Text(l10n.dialogDetails),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l10n.dialogClose),
+            ),
+          ],
+        );
+      }
+      final current = t.limit ~/ 1024;
+      final conflict = current != baseRate;
       final c = Theme.of(context).colorScheme;
       final error = t.localizedError(l10n);
       Widget field(String name, String data) => Padding(
@@ -972,6 +1035,15 @@ class _TaskDetailsState extends State<TaskDetails> {
                 l10n.dialogStatus,
                 '${t.localizedStatus(l10n)}  ·  ${formatBytes(t.done, l10n)} / ${formatBytes(t.size, l10n)}',
               ),
+              if (t.verifying) ...[
+                field(
+                  l10n.verificationLabel,
+                  '${formatBytes(t.checked, l10n)} / ${formatBytes(t.checkTotal, l10n)}',
+                ),
+                LinearProgressIndicator(value: t.verificationProgress),
+                const SizedBox(height: 8),
+                Text(l10n.verificationHint),
+              ],
               if (t.ranges.isNotEmpty && t.size > 0) _SegmentProgress(t),
               field(l10n.dialogSource, t.host),
               field(
@@ -998,6 +1070,7 @@ class _TaskDetailsState extends State<TaskDetails> {
               ),
               if (error.isNotEmpty)
                 Text(error, style: TextStyle(color: c.error)),
+              if (widget.relinking && !t.isEnded) Text(l10n.replaceLimited),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
@@ -1007,13 +1080,20 @@ class _TaskDetailsState extends State<TaskDetails> {
                     icon: const Icon(Icons.folder_open_rounded),
                     label: Text(l10n.dialogOpenFolder),
                   ),
-                  if (t.canReplaceLink)
+                  if (t.canRepublish && !widget.relinking)
+                    TextButton.icon(
+                      onPressed: () => Navigator.pop(context, ['resume', t.id]),
+                      icon: const Icon(Icons.save_alt_rounded),
+                      label: Text(l10n.rowRepublish),
+                    ),
+                  if (t.canReplaceLink && !widget.relinking)
                     TextButton.icon(
                       onPressed: () => Navigator.pop(context, ['relink', t.id]),
                       icon: const Icon(Icons.link_rounded),
                       label: Text(l10n.rowReplaceLink),
                     ),
-                  if (t.state == 'paused' || t.state == 'failed')
+                  if (!widget.relinking &&
+                      (t.state == 'paused' || t.state == 'failed'))
                     TextButton(
                       onPressed: () => Navigator.pop(context, ['retry', t.id]),
                       child: Text(l10n.dialogRetry),
@@ -1033,6 +1113,7 @@ class _TaskDetailsState extends State<TaskDetails> {
                 Form(
                   key: form,
                   child: TextFormField(
+                    key: const Key('detailsRate'),
                     controller: rate,
                     validator: (text) => validateRate(text, l10n),
                     keyboardType: TextInputType.number,
@@ -1043,6 +1124,27 @@ class _TaskDetailsState extends State<TaskDetails> {
                     ),
                   ),
                 ),
+                if (conflict) ...[
+                  Text(
+                    l10n.rateConflict(current),
+                    style: TextStyle(color: c.error),
+                  ),
+                  Wrap(
+                    children: [
+                      TextButton(
+                        onPressed: () => setState(() {
+                          baseRate = current;
+                          rate.text = current.toString();
+                        }),
+                        child: Text(l10n.rateReload),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => baseRate = current),
+                        child: Text(l10n.rateKeep),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),
@@ -1054,15 +1156,7 @@ class _TaskDetailsState extends State<TaskDetails> {
           ),
           if (!t.isEnded)
             FilledButton(
-              onPressed: () {
-                if (form.currentState!.validate()) {
-                  Navigator.pop(context, [
-                    'limit',
-                    t.id,
-                    rate.text.trim().isEmpty ? '0' : rate.text.trim(),
-                  ]);
-                }
-              },
+              onPressed: conflict ? null : _save,
               child: Text(l10n.dialogSaveRate),
             ),
         ],

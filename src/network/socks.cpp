@@ -103,43 +103,90 @@ struct Headers {
     }
 };
 
-bool redirect(int status) {
-    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+void initializeCurl() {
+    static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
+    checked(initialized);
+}
+
+// Resolve literal "." and ".." segments on the validated absolute path.
+// Encoded dots are data in a signed request. Do not collapse empty segments
+// or touch the authority, query or fragment.
+string removeDotSegments(const string& url) {
+    const auto start = url.find_first_of("/?#", url.find("://") + 3);
+    if (start == string::npos || url[start] != '/') return url;
+    const auto end = std::min(url.find_first_of("?#", start), url.size());
+    if (url.find("/.", start) >= end) return url;
+    string result = url.substr(0, start);
+    for (size_t pos = start; pos < end;) {
+        const auto next = std::min(url.find('/', pos + 1), end);
+        const View segment(url.data() + pos + 1, next - pos - 1);
+        if (segment == "." || segment == "..") {
+            if (segment == ".." && result.size() > start) result.resize(result.rfind('/'));
+            if (next == end) result += '/';
+        } else {
+            result.append(url, pos, next - pos);
+        }
+        pos = next;
+    }
+    return result.append(url, end, string::npos);
 }
 
 // Resolve a relative Location without implicitly allowing a scheme downgrade,
 // credentials, or a non-HTTP protocol at any step in the redirect chain.
 string redirected(const string& url, const wstring& location) {
+    if (location.empty() || location.size() > 32768 ||
+        std::any_of(location.begin(), location.end(), [](wchar_t c) {
+            return c < 32 || c == 127 || c == L'\\';
+        }))
+        throw HttpError("Invalid HTTP redirect");
+
+    // curl_url_set(base, relative) re-encodes the Location, even changing
+    // the case of existing %xx escapes in signed paths and queries. Join the
+    // raw reference to wireUrl's canonical origin/path first. CURLU validates
+    // the absolute URL but its dot removal would also interpret %2e as ".".
+    string absolute = encode(location);
+    const auto scheme = url.find("://");
+    const auto path = url.find('/', scheme + 3);
+    if (scheme == string::npos || path == string::npos) throw HttpError("Invalid HTTP redirect");
+    const auto delimiter = absolute.find_first_of(":/?#");
+    if (delimiter != string::npos && absolute[delimiter] == ':') {
+        if (absolute.compare(delimiter, 3, "://")) throw HttpError("Invalid HTTP redirect");
+    } else if (absolute.compare(0, 2, "//") == 0) {
+        if (absolute.size() < 3 || absolute[2] == '/') throw HttpError("Invalid HTTP redirect");
+        absolute.insert(0, url, 0, scheme + 1);
+    } else {
+        const auto query = url.find('?', path);
+        const auto keep = absolute[0] == '/' ? path : absolute[0] == '#' ? url.size() :
+                          absolute[0] == '?' ? query : url.rfind('/', query) + 1;
+        absolute.insert(0, url, 0, keep);
+    }
     std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
-    if (!parsed || location.empty() || location.size() > 32768 ||
-        location.find_first_of(L"\\\r\n") != wstring::npos ||
-        curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) ||
-        curl_url_set(parsed.get(), CURLUPART_URL, encode(location).c_str(), CURLU_DISALLOW_USER))
+    if (!parsed || curl_url_set(parsed.get(), CURLUPART_URL, absolute.c_str(),
+                                 CURLU_DISALLOW_USER | CURLU_ALLOW_SPACE | CURLU_PATH_AS_IS))
         throw HttpError("Invalid HTTP redirect");
     char* raw = nullptr;
-    if (curl_url_get(parsed.get(), CURLUPART_URL, &raw, 0))
+    if (curl_url_get(parsed.get(), CURLUPART_URL, &raw, CURLU_GET_EMPTY))
         throw HttpError("Invalid HTTP redirect");
     std::unique_ptr<char, decltype(&curl_free)> cleanup(raw, curl_free);
     string next(raw);
     if (next.size() > 32768 || (next.compare(0, 8, "https://") &&
         (next.compare(0, 7, "http://") || url.compare(0, 8, "https://") == 0)))
         throw HttpError("Invalid HTTP redirect");
-    return next;
+    return removeDotSegments(next);
 }
 
 struct Transfer {
     CURL* handle;
     const PrepareBody& prepare;
     const Chunk& consume;
-    bool follow;
     SocksReply reply;
     long long expected = -1, total = 0;
     bool ready = false, stopped = false;
     std::exception_ptr failure;
     string last;
 
-    Transfer(CURL* h, const PrepareBody& p, const Chunk& c, bool redirects)
-        : handle(h), prepare(p), consume(c), follow(redirects) {}
+    Transfer(CURL* h, const PrepareBody& p, const Chunk& c)
+        : handle(h), prepare(p), consume(c) {}
 
     bool header(View line) {
         if (ready) return true; // Trailers cannot override the validated headers.
@@ -155,7 +202,6 @@ struct Transfer {
             if (status < 200) return true;
             reply.status = int(status);
             ready = true;
-            if (follow && redirect(reply.status)) return false;
             const auto size = prepare(reply);
             if (!size) return false;
             expected = *size;
@@ -217,10 +263,14 @@ std::wstring SocksReply::header(unsigned field) const {
     return it->second.front();
 }
 
+std::wstring resolveRedirect(const wstring& url, const wstring& location) {
+    initializeCurl();
+    return decode(redirected(encode(url), location));
+}
+
 void socksGet(SocksPool& pool, const Socks5Proxy& proxy, const wstring& address, const wstring& extra,
-              bool redirects, const PrepareBody& prepare, const Chunk& consume) {
-    static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
-    checked(initialized);
+              const PrepareBody& prepare, const Chunk& consume) {
+    initializeCurl();
     auto easy = pool.acquire();
     auto* h = easy.get();
     if (!h) throw HttpError("SOCKS5 request failed");
@@ -250,27 +300,24 @@ void socksGet(SocksPool& pool, const Socks5Proxy& proxy, const wstring& address,
         start = end + 2;
     }
     checked(curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.list));
-    string url = encode(address);
-    for (int hop = 0; ; ++hop) {
-        Transfer request(h, prepare, consume, redirects);
-        request.reply.url = decode(url);
-        checked(curl_easy_setopt(h, CURLOPT_URL, url.c_str()));
-        checked(curl_easy_setopt(h, CURLOPT_HEADERDATA, &request));
-        checked(curl_easy_setopt(h, CURLOPT_WRITEDATA, &request));
-        const auto result = curl_easy_perform(h);
-        if (request.failure) std::rethrow_exception(request.failure);
-        if (request.stopped && result == CURLE_WRITE_ERROR) {
-            if (!redirects || !redirect(request.reply.status)) return;
-            if (hop >= 8) throw HttpError("Too many HTTP redirects");
-            url = redirected(url, request.reply.header(WINHTTP_QUERY_LOCATION));
-            continue;
-        }
-        if (result != CURLE_OK) networkError(h, result);
-        if (!request.ready || (request.expected >= 0 && request.total != request.expected))
-            throw HttpError("Incomplete HTTP body", true);
-        if (!request.last.empty()) consume(request.last.data(), unsigned(request.last.size()));
-        pool.recycle(std::move(easy));
-        return;
-    }
+    Transfer request(h, prepare, consume);
+    const auto wire = encode(address);
+    checked(curl_easy_setopt(h, CURLOPT_URL, wire.c_str()));
+    // curl_easy_perform encodes the path a second time even with an absolute
+    // URL. Supply the exact origin-form target already validated and escaped
+    // by Target. The URL still selects the origin and TLS peer.
+    const auto path = wire.find('/', wire.find("://") + 3);
+    if (path == string::npos) throw HttpError("Invalid HTTP request target");
+    checked(curl_easy_setopt(h, CURLOPT_REQUEST_TARGET, wire.c_str() + path));
+    checked(curl_easy_setopt(h, CURLOPT_HEADERDATA, &request));
+    checked(curl_easy_setopt(h, CURLOPT_WRITEDATA, &request));
+    const auto result = curl_easy_perform(h);
+    if (request.failure) std::rethrow_exception(request.failure);
+    if (request.stopped && result == CURLE_WRITE_ERROR) return;
+    if (result != CURLE_OK) networkError(h, result);
+    if (!request.ready || (request.expected >= 0 && request.total != request.expected))
+        throw HttpError("Incomplete HTTP body", true);
+    if (!request.last.empty()) consume(request.last.data(), unsigned(request.last.size()));
+    pool.recycle(std::move(easy));
 }
 } // namespace dldm

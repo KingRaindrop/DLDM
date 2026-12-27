@@ -23,19 +23,24 @@ struct Remote {
     bool ranges = false;
     Socks5Proxy proxy;
     std::shared_ptr<SocksPool> pool;
+    bool redirected = false; // The successful probe followed a Location.
 };
 
 struct HttpError : std::runtime_error {
     bool retryable;
     int status;
-    int retryAfterSeconds;  // 0 if no usable delta-seconds were provided.
+    int retryAfterSeconds;  // Delta-seconds or remaining time to HTTP-date, 0 if unusable.
+    std::wstring host;      // Probe response host, never the URL or its signed query.
     explicit HttpError(const std::string& reason, bool retry = false, int code = 0, int delay = 0)
         : std::runtime_error(reason), retryable(retry), status(code), retryAfterSeconds(delay) {}
 };
 
 // Browser handoffs must supply the final URL and cannot follow additional
 // redirects. Authentication and cookies are disabled for every request.
-Remote probe(const std::wstring& url, bool browser = false, const Socks5Proxy& proxy = {});
+// admit runs before each request, including redirects and the non-range fallback.
+using AdmitProbe = std::function<void(const std::wstring&)>;
+Remote probe(const std::wstring& url, bool browser = false, const Socks5Proxy& proxy = {},
+             const AdmitProbe& admit = {});
 
 using Chunk = std::function<bool(const void*, unsigned)>;
 // Optional WinHTTP destination owned by the caller. The storage must remain

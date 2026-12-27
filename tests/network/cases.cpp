@@ -1,4 +1,5 @@
 #include "http.hpp"
+#include "socks.hpp"
 
 #include <array>
 #include <climits>
@@ -64,6 +65,26 @@ int main(int argc, char** argv) try {
     const std::wstring root(ascii.begin(), ascii.end());
     const auto file = probe(root + L"/move#fragment");
     check(file.url == root + L"/ok?x=a%2Bb+c%26d", "Redirect changed the query");
+    const auto signedFile = probe(root + L"/folder/signed?original=/dir/leaf");
+    check(signedFile.url == root + L"/x%2fy?sig=A%2fb%2b9+%20" && get(signedFile, 0, 5) == "abcdef",
+          "Signed path/query changed in probe or transfer");
+    const std::wstring base = L"https://example.com/a/b%2fc?old=/dir/leaf";
+    check(resolveRedirect(base, L"?sig=%2f") == L"https://example.com/a/b%2fc?sig=%2f", "Query only");
+    check(resolveRedirect(base, L"?") == L"https://example.com/a/b%2fc?", "Empty query");
+    check(resolveRedirect(base, L"file%2b") == L"https://example.com/a/file%2b", "Relative path");
+    check(resolveRedirect(base, L"//other.com/%2f?q=%2b") == L"https://other.com/%2f?q=%2b", "New host");
+    check(resolveRedirect(base, L"https://other.com/%2f?q=%2b") == L"https://other.com/%2f?q=%2b", "Absolute");
+    check(resolveRedirect(base, L"/x/%2e%2e/.%2E/%2e/file?sig=/../") ==
+          L"https://example.com/x/%2e%2e/.%2E/%2e/file?sig=/../", "Encoded dots or signed query changed");
+    check(resolveRedirect(base, L"../../../one//two/.././three") ==
+          L"https://example.com/one//three", "Literal dots and empty segments");
+    check(resolveRedirect(base, L"/one//../two/..?") ==
+          L"https://example.com/one/?", "Trailing parent segment");
+    check(resolveRedirect(base, L"/a/.hidden/..././.") ==
+          L"https://example.com/a/.hidden/.../", "Dot prefixes and trailing slash");
+    for (auto invalid : {L"http://other.com/x", L"ftp://other.com/x", L"//user:pass@host/x",
+                         L"//user@host/x", L"///other.com/x", L"\\other.com", L"https:host", L"/x\ny"})
+        rejected("Unsafe redirect", [&] { resolveRedirect(base, invalid); });
     check(file.size == 6 && file.ranges && file.etag == L"\"v1\"", "Range metadata");
     auto first = std::async(std::launch::async, get, file, 0, 2);
     auto last = get(file, 3, 5);
@@ -73,6 +94,8 @@ int main(int argc, char** argv) try {
     constexpr long long offset = 1LL << 32;
     check(large.size == offset + 6 && get(large, offset, offset + 5) == "abcdef", "64-bit offset");
     check(probe(root + L"/name").filename == L"\u6587\u4ef6 +.txt", "UTF-8 Content-Disposition");
+    check(probe(root + L"/quoted-name").filename == L"report; draft.bin", "Quoted semicolon");
+    check(probe(root + L"/quoted-utf8").filename == L"report; final.bin", "Extended name priority");
     check(probe(root + L"/my%20file?q=1").filename == L"my file", "Escaped path");
     const auto unicode = probe(root + L"/\u6587\u4ef6?q=\u4e2d\u6587");
     check(unicode.filename == L"\u6587\u4ef6" && get(unicode) == "abcdef", "UTF-8 path and query");
@@ -95,6 +118,18 @@ int main(int argc, char** argv) try {
     rejected("Invalid Retry-After", [&] { probe(root + L"/bad-delay"); }, 429, true);
     rejected("Repeated Retry-After", [&] { probe(root + L"/two-delays"); }, 429, true);
     rejected("Overflowing Retry-After", [&] { probe(root + L"/overflow-delay"); }, 503, true, INT_MAX);
+    for (auto path : {L"/date-future", L"/date-huge"}) {
+        try {
+            probe(root + path);
+            throw std::runtime_error("Expected HTTP date backoff");
+        } catch (const HttpError& e) {
+            const int expected = std::wstring(path) == L"/date-future" ? 60 : 300;
+            check(e.retryable && e.status == 503 && e.retryAfterSeconds <= expected &&
+                  e.retryAfterSeconds >= expected - 2, "Future Retry-After date");
+        }
+    }
+    rejected("Expired date", [&] { probe(root + L"/date-past"); }, 503, true);
+    rejected("Invalid date", [&] { probe(root + L"/date-invalid"); }, 503, true);
     const auto congested = probe(root + L"/busy");
     rejected("Range transfer throttled", [&] { get(congested, 1, 5); }, 503, true, 2);
     rejected("HTTP 404", [&] { probe(root + L"/404"); }, 404);

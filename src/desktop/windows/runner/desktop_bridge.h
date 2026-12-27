@@ -18,6 +18,7 @@ class DesktopBridge {
 
  private:
   static void CALLBACK OnQueueEvent(void* context, BOOLEAN);
+  void FinishSessionCheck();
   void HandleCall(const flutter::MethodCall<>& call, flutter::MethodResult<>* result);
   std::string Label(const char* key, const char* fallback) const;
 
@@ -29,6 +30,8 @@ class DesktopBridge {
   std::unique_ptr<flutter::MethodResult<>> scan_reply_;
   std::map<std::string, std::string> labels_;
   bool hidden_ = false;
+  bool session_check_ = false;
+  HANDLE session_wait_ = nullptr;
   bool exiting_ = false;
 };
 

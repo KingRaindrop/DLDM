@@ -14,6 +14,14 @@ function Resolve-DldmMinGW([string]$Root) {
     return $Root
 }
 
+function Resolve-DldmSQLiteInclude([string]$MinGW, [string]$SQLiteInclude) {
+    $include = @(
+        if ($SQLiteInclude) { $SQLiteInclude } else { "$MinGW\opt\include"; "$MinGW\include" }
+    ) | Where-Object { Test-Path -LiteralPath "$_\sqlite3.h" -PathType Leaf } | Select-Object -First 1
+    if (!$include) { throw 'Missing sqlite3.h. Pass -SQLiteInclude <directory containing sqlite3.h>.' }
+    return (Get-Item -LiteralPath $include).FullName
+}
+
 function Get-DldmVisualStudio {
     $finder = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path -LiteralPath $finder -PathType Leaf) {

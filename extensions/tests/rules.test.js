@@ -6,7 +6,7 @@ import { defaults, parseSettings, candidate, httpLink } from '../chromium/rules.
 
 const item = {
   state: 'in_progress', paused: false, danger: 'safe', incognito: false, totalBytes: 10 * 1048576,
-  filename: 'D:\\Samples\\Archive.TAR.GZ',
+  filename: 'C:\\Users\\name\\Downloads\\Archive.TAR.GZ',
   url: 'https://site.example/redirect', finalUrl: 'https://cdn.site.example/Archive.TAR.GZ',
   mime: 'application/gzip'
 };

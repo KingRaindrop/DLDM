@@ -107,7 +107,9 @@ inline void recoverJobs(DB& db,bool pause) {
         if(target&&regular(target)&&fileId(target)==q.text(2))
             db.exec("UPDATE jobs SET state='completed',positions='',publishing=0,speed=0 WHERE id=?",q.text(0));
     }
-    db.exec("UPDATE jobs SET state=?,speed=0,publishing=0 WHERE state IN ('running','probing')",
+    db.exec("UPDATE jobs SET state=?,speed=0,publishing=0,"
+            "error=CASE WHEN error='Waiting for a download slot' THEN '' ELSE error END "
+            "WHERE state IN ('running','probing')",
             string(pause?"paused":"queued"));
 }
 

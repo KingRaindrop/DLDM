@@ -203,6 +203,32 @@ def check_history():
     print("History view and bulk actions passed")
 
 
+def check_search_fields():
+    # Exercise both sides of the UTF-8 scratch-buffer boundary. Directory
+    # names are not searchable and matching must not cross into a host.
+    with queue() as (env, db), view(env) as child:
+        names = ["A" * n + "É.ZIP" for n in (249, 250, 251)]
+        assert [len(s.encode()) for s in names] == [255, 256, 257]
+        db.executemany(INSERT, [
+            *(task(i, name=name) for i, name in enumerate(names)),
+            task(3, name="MiXeD.TXT", host="CDN.Example.COM"),
+            task(4, name="资料😀Ω.TxT", host="MÜNCHEN.example"),
+            task(5, name="subFolder/nested.DAT"),
+            task(6, name="ABC" * 90 + "tail"),
+        ])
+        db.commit()
+        for search, indices in [
+            ("aÉ.zip", [2, 1, 0]), ("é.ZIP", [2, 1, 0]), ("😀ω.txt", [4]),
+            ("mixed.txt", [3]), ("münchen", [4]), ("CDN.example.COM", [3]),
+            ("subfolder", []), ("nested.dat", [5]), ("txtcdn", []),
+            ("abctail", [6]), ("a" * 251 + "é.zip", [2]),
+        ]:
+            data, _ = request(child, search=search)
+            assert [r["id"] for r in data["tasks"]] == [task_id(i) for i in indices], search
+            assert data["matched"] == len(indices)
+        print("OK  filename and host search across ASCII, Unicode and long fields")
+
+
 def check_seek():
     with queue() as (env, db), view(env) as child:
         # Interleaved states and sparse matches exercise every UNION branch.
@@ -415,6 +441,7 @@ if __name__ == "__main__":
             benchmark(size, args.samples, args.baseline)
     else:
         check_history()
+        check_search_fields()
         check_streaming_list()
         check_seek()
         check_migration()

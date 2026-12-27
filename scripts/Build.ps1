@@ -10,11 +10,7 @@ $MinGW = Resolve-DldmMinGW $MinGW
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $MinGW 'bin\g++.exe'
 $dlltool = Join-Path $MinGW 'bin\dlltool.exe'
-$include = @(
-    if ($SQLiteInclude) { $SQLiteInclude } else { "$MinGW\opt\include"; "$MinGW\include" }
-) | Where-Object { Test-Path -LiteralPath "$_\sqlite3.h" -PathType Leaf } | Select-Object -First 1
-if (!$include) { throw 'Missing sqlite3.h. Pass -SQLiteInclude <directory containing sqlite3.h>.' }
-$include = (Get-Item -LiteralPath $include).FullName
+$include = Resolve-DldmSQLiteInclude $MinGW $SQLiteInclude
 $previous = $env:PATH
 Push-Location -LiteralPath $root
 try {
@@ -22,8 +18,9 @@ try {
     New-Item -ItemType Directory -Path build -Force | Out-Null
     & "$PSScriptRoot\Build-Curl.ps1" -MinGW $MinGW
     [void][IO.Directory]::CreateDirectory("$root\build\LICENSE")
-    foreach ($notice in 'curl.txt','THIRD-PARTY-NOTICES.txt') {
-        Copy-Item -LiteralPath "$root\LICENSE\$notice" -Destination "$root\build\LICENSE\$notice" -Force
+    . "$PSScriptRoot\Package-Files.ps1"
+    foreach ($notice in (Get-DldmPackageFiles).payload -like 'LICENSE\*') {
+        Copy-Item -LiteralPath "$root\$notice" -Destination "$root\build\$notice" -Force
     }
     & $dlltool -d src/core/winsqlite3.def -l build/libwinsqlite3.a -m i386:x86-64
     if ($LASTEXITCODE) { throw 'Creating Windows SQLite import library failed.' }

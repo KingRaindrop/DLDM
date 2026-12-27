@@ -90,11 +90,6 @@ class Socks5Proxy {
       password: password,
     );
   }
-
-  List<int> _stdinBytes() {
-    final payload = jsonEncode(toJson());
-    return utf8.encode('$payload\n');
-  }
 }
 
 class QueueSnapshot {
@@ -106,6 +101,7 @@ class QueueSnapshot {
     this.matched = 0,
     this.page = 0,
     this.focus,
+    this.focusId = '',
     this.chrome = false,
     this.edge = false,
     this.directory = '',
@@ -117,6 +113,8 @@ class QueueSnapshot {
   final int nonResumable;
   final int speed, matched, page;
   final DownloadTask? focus;
+  // Distinguish a pending inspector read from a confirmed missing task.
+  final String focusId;
   final bool chrome, edge;
   final String directory;
   final FailureMessage? failure;
@@ -130,16 +128,27 @@ class QueueSnapshot {
     matched: matched,
     page: page,
     focus: focus,
+    focusId: focusId,
     chrome: chrome,
     edge: edge,
     directory: directory,
     failure: message,
   );
 
-  QueueSnapshot _merge(Map<String, dynamic> data, {required bool force}) {
+  QueueSnapshot _merge(
+    Map<String, dynamic> data, {
+    required bool force,
+    required String requestedFocus,
+  }) {
     if (data['ok'] != true) throw _Error(_message(data['error'] ?? ''));
     if (force && data['tasks'] == null) throw const FormatException();
-    if (data['same'] == true) return this;
+    if (data['same'] == true) {
+      if (requestedFocus != focusId) throw const FormatException();
+      return this;
+    }
+    if (requestedFocus.isNotEmpty && !data.containsKey('focus')) {
+      throw const FormatException();
+    }
 
     final totals = List<int>.unmodifiable(data['counts'] as List);
     final rows = (data['tasks'] ?? data['updates']) as List;
@@ -188,6 +197,7 @@ class QueueSnapshot {
       speed: data['speed'] as int,
       page: pageIndex,
       matched: total,
+      focusId: requestedFocus,
       focus: data['focus'] == null
           ? null
           : DownloadTask.fromJson(data['focus']),
@@ -233,8 +243,11 @@ class DownloadTask {
     this.host = '',
     this.proxy = 'system',
     this.failure,
+    this.waitingForSlot = false,
     this.size = -1,
     this.done = 0,
+    this.checked = 0,
+    this.checkTotal = 0,
     this.speed = 0,
     this.limit = 0,
     this.segments = 0,
@@ -249,12 +262,14 @@ class DownloadTask {
     this.backoffs = 0,
     this.resumable = false,
     this.canClear = false,
+    this.canRepublish = false,
     this.ranges = const [],
     this.checkpointVerified,
   });
 
   factory DownloadTask.fromJson(Map<String, dynamic> task) {
     final error = task['error'] as String? ?? '';
+    final waiting = error == 'Waiting for a download slot';
     return DownloadTask(
       id: task['id'] as String,
       name: task['name'] as String,
@@ -262,9 +277,12 @@ class DownloadTask {
       path: task['path'] ?? '',
       host: task['host'] ?? '',
       proxy: task['proxy'] == 'socks5' ? 'socks5' : 'system',
-      failure: error.isEmpty ? null : _message(error),
+      failure: error.isEmpty || waiting ? null : _message(error),
+      waitingForSlot: waiting,
       size: task['size'] ?? -1,
       done: task['done'] ?? 0,
+      checked: task['checked'] ?? 0,
+      checkTotal: task['checkTotal'] ?? 0,
       speed: task['speed'] ?? 0,
       limit: task['limit'] ?? 0,
       segments: task['segments'] ?? 0,
@@ -279,6 +297,7 @@ class DownloadTask {
       backoffs: task['backoffs'] ?? 0,
       resumable: task['resumable'] ?? false,
       canClear: task['canClear'] == true,
+      canRepublish: task['canRepublish'] == true && task['state'] == 'failed',
       checkpointVerified: task['hasCheckpoint'],
       ranges: _readRanges(task['ranges'], task['size'] ?? -1),
     );
@@ -288,10 +307,16 @@ class DownloadTask {
   final FailureMessage? failure;
   String localizedError(AppLocalizations l10n) => failure?.call(l10n) ?? '';
   final int size, done, speed, limit;
+  final int checked, checkTotal;
+  final bool waitingForSlot;
+  bool get verifying => state == 'probing' && checkTotal > 0;
+  double get verificationProgress =>
+      verifying ? (checked / checkTotal).clamp(0.0, 1.0) : 0;
   final int segments, requested, inFlight, target, peak;
   final int requests, splits, steals, growths, backoffs;
   final bool resumable;
   final bool canClear;
+  final bool canRepublish;
   final bool? checkpointVerified;
   final List<DownloadRange> ranges;
 
@@ -301,11 +326,16 @@ class DownloadTask {
   bool get hasCheckpoint =>
       checkpointVerified ?? (resumable && done > 0 && done < size);
   bool get canReplaceLink =>
-      (state == 'paused' || state == 'failed') && hasCheckpoint;
+      !canRepublish &&
+      (state == 'paused' || state == 'failed') &&
+      hasCheckpoint;
   bool get unsafePause => state == 'running' && !resumable;
 
   String localizedStatus(AppLocalizations l10n) => switch (state) {
     'queued' => l10n.statusQueued,
+    'probing' || 'running' when waitingForSlot => l10n.statusWaitingForSlot,
+    'probing' when verifying =>
+      l10n.statusChecking((verificationProgress * 100).floor()),
     'probing' => l10n.statusConnecting,
     'running' => l10n.statusRunning,
     'paused' => l10n.statusPaused,
@@ -318,7 +348,7 @@ class DownloadTask {
   String get action => switch (state) {
     'queued' || 'probing' || 'running' => 'pause',
     'paused' => 'resume',
-    'failed' => hasCheckpoint ? 'resume' : 'retry',
+    'failed' => canRepublish || hasCheckpoint ? 'resume' : 'retry',
     _ => 'folder',
   };
 
@@ -440,8 +470,14 @@ class CliEngine implements DownloadEngine {
   // Pipe raw bytes. The engine always writes UTF-8, even on GBK systems.
   // Passing argv directly also preserves spaces, ampersands and query strings.
   static const _timeout = Duration(seconds: 20);
+  // Verifying up to 4 MiB at the minimum 1 KiB/s can take 4096 seconds.
+  // This child runs independently from the view and control commands.
   static Duration _commandTimeout(List<String> args) =>
-      args.firstOrNull == 'relink' ? const Duration(seconds: 90) : _timeout;
+      switch (args.firstOrNull) {
+        'relink' => const Duration(hours: 2),
+        'clear-all' => const Duration(minutes: 5),
+        _ => _timeout,
+      };
 
   static Future<ProcessResult> collectCommand(
     Process child,
@@ -495,25 +531,40 @@ class CliEngine implements DownloadEngine {
     List<String> args, [
     Socks5Proxy? proxy,
   ]) async {
-    // Signed replacement links go through stdin, never the process list.
-    final relink = args.firstOrNull == 'relink';
-    if (relink && (args.length != 3 || args[2].contains(RegExp(r'[\r\n]')))) {
-      throw _Error((l) => l.errorUrl);
+    // Keep signed links out of argv. The optional SOCKS5 object follows
+    // the URL on a separate line so neither can change the other's framing.
+    var argv = args;
+    List<int>? input;
+    final add = args.firstOrNull == 'add';
+    if (add || args.firstOrNull == 'relink') {
+      if (add ? args.length < 2 : args.length != 3) {
+        throw _Error((l) => l.errorUrl);
+      }
+      final url = args[add ? 1 : 2];
+      if (url.isEmpty || url.contains(RegExp(r'[\x00\r\n]'))) {
+        throw _Error((l) => l.errorUrl);
+      }
+      argv = [
+        args.first,
+        if (!add) args[1],
+        '--url-stdin',
+        if (add) ...args.skip(2),
+        if (proxy != null) '--socks5-stdin',
+      ];
+      final settings = proxy == null ? '' : '${jsonEncode(proxy.toJson())}\n';
+      input = utf8.encode('$url\n$settings');
     }
-    final result = await _run(
-      _executable,
-      relink
-          ? ['relink', args[1], '--url-stdin']
-          : proxy == null
-          ? args
-          : [...args, '--socks5-stdin'],
-      relink ? utf8.encode('${args[2]}\n') : proxy?._stdinBytes(),
-    );
+    final result = await _run(_executable, argv, input);
     final json = jsonDecode(
       utf8.decode(result.stdout as List<int>),
     ) as Map<String, dynamic>;
     if (result.exitCode != 0 || json['ok'] != true) {
-      throw _Error(_message(json['error'] as String? ?? ''));
+      final message = _message(json['error'] as String? ?? '');
+      final count = json['changed'];
+      if (args.firstOrNull == 'clear-all' && count is int && count > 0) {
+        throw _Error((l) => l.historyPartial(count, message(l)));
+      }
+      throw _Error(message);
     }
     return json;
   }
@@ -597,7 +648,7 @@ class CliEngine implements DownloadEngine {
         'focus': view.focus,
         'force': force,
       });
-      _last = _last._merge(data, force: force);
+      _last = _last._merge(data, force: force, requestedFocus: view.focus);
       _resync = false;
     } on _Error catch (e) {
       error = e.message;
@@ -663,6 +714,7 @@ FailureMessage _message(String message) {
     'Task not found or action unavailable in its current state' => (
       l,
     ) => l.errorChanged,
+    'Rate changed. Refresh and try again.' => (l) => l.errorRateChanged,
     'Replacement link does not match the original file' => (
       l,
     ) => l.replaceInvalid,

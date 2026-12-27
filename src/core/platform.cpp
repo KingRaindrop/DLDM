@@ -104,11 +104,27 @@ static wstring environment(const wchar_t* name) {
     if(n>=MAX_PATH) throw Error("Directory override too long");
     return buf;
 }
+// Set once before starting worker threads. Resolve directory junctions before
+// opening the lock or SQLite, including connections opened by later jobs.
+static wstring workerHome;
 wstring home() {
+    if(!workerHome.empty()) return workerHome;
     auto base=environment(L"DLDM_HOME");
     auto path=join(directory(base.empty()?environment(L"LOCALAPPDATA"):base),L"DLDM");
     if(!CreateDirectoryW(path.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS) osError("Create queue directory");
     return path;
+}
+void pinWorkerHome(Handle& directory) {
+    directory.value=CreateFileW(home().c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+        nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    if(!directory) osError("Open queue directory");
+    wchar_t path[MAX_PATH+4]{};
+    auto n=GetFinalPathNameByHandleW(directory,path,MAX_PATH+4,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    if(!n) osError("Resolve queue directory");
+    if(n>=MAX_PATH+4||n<7||wcsncmp(path,L"\\\\?\\",4)||path[5]!=L':'||path[6]!=L'\\')
+        throw Error("Use a local drive and a shorter directory path");
+    workerHome.assign(path+4,n-4);
+    queue_events::workerKey=queue_events::directoryKey(workerHome);
 }
 wstring downloads() {
     auto dir=environment(L"DLDM_DOWNLOADS");

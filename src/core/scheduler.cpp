@@ -264,7 +264,7 @@ void Schedule::returnRemainder(int index) {
 }
 int Schedule::retry(int index,Time now,int retryAfter) {
     auto& lane=lanes.at(index);
-    if(!lane.busy||lane.part.failures>=3||retryAfter>120) return -1;
+    if(!lane.busy||lane.part.failures>=3||retryAfter>maxRetrySeconds) return -1;
     auto part=lane.part;
     if(!ranged) {
         done=lastBytes=0;

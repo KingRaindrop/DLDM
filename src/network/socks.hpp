@@ -8,7 +8,6 @@
 namespace dldm {
 struct SocksReply {
     int status = 0;
-    std::wstring url;
     std::map<unsigned, std::vector<std::wstring>> fields;
     std::wstring header(unsigned field) const;
 };
@@ -17,6 +16,7 @@ struct SocksReply {
 // probe at the headers. The same HTTP validation runs for both transports.
 using PrepareBody = std::function<std::optional<long long>(const SocksReply&)>;
 std::shared_ptr<SocksPool> newSocksPool();
+std::wstring resolveRedirect(const std::wstring& url, const std::wstring& location);
 void socksGet(SocksPool& pool, const Socks5Proxy& proxy, const std::wstring& url, const std::wstring& extra,
-              bool redirects, const PrepareBody& prepare, const Chunk& consume);
+              const PrepareBody& prepare, const Chunk& consume);
 } // namespace dldm

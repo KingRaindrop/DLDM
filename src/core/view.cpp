@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <io.h>
+#include <limits>
+#include <string_view>
 
 namespace dldm {
 namespace {
@@ -17,27 +19,43 @@ const string taskSelect=
     "CASE WHEN state='running' AND resumable=1 AND done>0 AND done<size THEN 1 "
     "WHEN state IN ('paused','failed') AND resumable=1 AND done>0 AND done<size "
     "AND positions NOT IN ('','v2:') AND filekey<>'' AND effective<>'' AND etag<>'' AND publishing=0 "
-    "THEN 1 ELSE 0 END,"+clearable+" FROM jobs "
+    "THEN 1 ELSE 0 END,"+clearable+","
+    "(state='failed' AND publishing=1 AND done=size AND size>0 AND resumable=1 "
+    "AND filekey<>'' AND etag<>'' AND effective<>'' AND positions NOT IN ('','v2:')) FROM jobs "
     "LEFT JOIN transfer_stats USING(id) WHERE state<>'ready' ";
 
 string settings() {
     return "\"chrome\":"+string(registered(false)?"true":"false")+
         ",\"edge\":"+(registered(true)?"true":"false")+",\"directory\":"+quote(downloads());
 }
-string taskJson(const Query& q) {
+string taskJson(DB& db,const Query& q) {
     auto path=q.text(1);
-    return "{\"id\":"+quote(q.text(0))+",\"path\":"+quote(path)+",\"name\":"+quote(path.substr(path.find_last_of('\\')+1))+
-        ",\"host\":"+quote(q.text(2))+",\"state\":"+quote(q.text(3))+",\"error\":"+quote(q.text(4))+
+    const auto state=q.text(3);
+    string verification;
+    if(state=="probing"&&(!db.migrationPending()||
+       !db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='verification'").empty())) {
+        // Avoid an extra join per history row. Both statements share the
+        // reader's snapshot. Never show a previous attempt's verification.
+        Query progress(db.raw(),"SELECT v.checked,v.total FROM verification v JOIN jobs j "
+                                 "ON j.id=v.id AND j.attempt=v.attempt WHERE v.id=?");
+        progress.args(q.text(0));
+        if(progress.row()&&progress.num(1)>0)
+            verification=",\"checked\":"+std::to_string(progress.num(0))+
+                         ",\"checkTotal\":"+std::to_string(progress.num(1));
+    }
+    return "{\"id\":"+quote(q.text(0))+",\"path\":"+quote(path)+",\"name\":"+quote(path.substr(path.find_last_of("\\/")+1))+
+        ",\"host\":"+quote(q.text(2))+",\"state\":"+quote(state)+verification+",\"error\":"+quote(q.text(4))+
         ",\"size\":"+std::to_string(q.num(5))+",\"done\":"+std::to_string(q.num(6))+
         ",\"speed\":"+std::to_string(q.num(7))+",\"segments\":"+std::to_string(q.num(8))+
         ",\"resumable\":"+(q.num(9)?"true":"false")+",\"limit\":"+std::to_string(q.num(10))+
-        ",\"target\":"+std::to_string(q.num(11))+",\"active\":"+std::to_string(q.text(3)=="running"?q.num(12):0)+
+        ",\"target\":"+std::to_string(q.num(11))+",\"active\":"+std::to_string(state=="running"?q.num(12):0)+
         ",\"peak\":"+std::to_string(q.num(13))+",\"requests\":"+std::to_string(q.num(14))+
         ",\"splits\":"+std::to_string(q.num(15))+",\"steals\":"+std::to_string(q.num(16))+
         ",\"backoffs\":"+std::to_string(q.num(17))+",\"growths\":"+std::to_string(q.num(18))+
         ",\"requested\":"+std::to_string(q.num(19))+",\"proxy\":"+quote(q.text(20))+
         ",\"hasCheckpoint\":"+(q.num(22)?"true":"false")+
-        ",\"canClear\":"+(q.num(23)?"true":"false")+"}";
+        ",\"canClear\":"+(q.num(23)?"true":"false")+
+        ",\"canRepublish\":"+(q.num(24)?"true":"false")+"}";
 }
 
 enum Group { All, Active, Paused, Done, Issues, GroupCount };
@@ -111,12 +129,38 @@ wstring lower(const string& s) {
     return result;
 }
 
+// A full search visits every visible row. Avoid allocating a substring and
+// two wide strings per field. Keep the original invariant mapping for mixed
+// scripts and fall back to the dynamically sized conversion for long names.
+bool containsFolded(std::string_view field,const wstring& needle) {
+    if(field.empty()) return false;
+    constexpr size_t capacity=256;
+    if(field.size()>capacity) return lower(string(field)).find(needle)!=wstring::npos;
+    wchar_t folded[capacity];
+    size_t i=0;
+    for(;i<field.size();++i) {
+        auto c=static_cast<unsigned char>(field[i]);
+        if(c>=128) break;
+        folded[i]=c>='A'&&c<='Z'?c+('a'-'A'):c;
+    }
+    if(i!=field.size()) {
+        wchar_t text[capacity];
+        const auto chars=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,field.data(),int(field.size()),text,capacity);
+        if(!chars) throw Error("Invalid UTF-8");
+        const auto n=LCMapStringEx(LOCALE_NAME_INVARIANT,LCMAP_LOWERCASE,text,chars,folded,chars,nullptr,nullptr,0);
+        if(!n) osError("Cannot normalize search text");
+        i=size_t(n);
+    }
+    return std::wstring_view(folded,i).find(needle)!=std::wstring_view::npos;
+}
+
 // Merge the small number of ordered jobs_state ranges instead of sorting all
 // matching ids or scanning unrelated history for the active and issues tabs.
 string selection(Group group,bool searching,bool reverse=false,bool seek=false) {
     const string select=searching?"SELECT rowid,path,host FROM jobs WHERE state":
                                   "SELECT rowid FROM jobs WHERE state";
-    const string bound=seek?" AND rowid<=?1":"";
+    const string bound=!seek?"":reverse?" AND rowid>?1":
+                       searching?" AND rowid<=?1":" AND rowid<?1";
     string sql;
     auto branch=[&](const char* predicate) {
         if(!sql.empty()) sql+=" UNION ALL ";
@@ -139,57 +183,122 @@ struct Page {
     // One rowid per page of matches, thinned out at 16 KiB. Never cache
     // paths, hosts, or materialize a list of every matching task.
     std::vector<i64> anchors;
-    i64 stride=1;
+    i64 stride=1,prefix=0,newest=0,population=0;
 
-    void remember(i64 page,i64 id) {
-        if(page%stride) return;
+    void compact() {
         if(anchors.size()==2048) {
             for(size_t i=0;i<1024;++i) anchors[i]=anchors[2*i];
             anchors.resize(1024);
             stride*=2;
         }
-        anchors.push_back(id);
     }
 
-    void load(DB& db,const Request& r,const Totals& totals,bool rebuild) {
-        ids.clear();
-        if(rebuild) {
-            anchors.clear();
-            stride=1;
-            matched=0;
+    static bool matches(const Query& q,const wstring& needle) {
+        auto path=q.text(1);
+        const auto name=std::string_view(path).substr(path.find_last_of("\\/")+1);
+        return containsFolded(name,needle)||containsFolded(q.text(2),needle);
+    }
+
+    // Each edit can increase the population by at most one. Equal growth
+    // and edit counts exclude renames, deletions and moves out of the group.
+    // Verify that none of the additions was an older hidden/other-state row.
+    bool extend(DB& db,const Request& r,const wstring& needle,i64 growth) {
+        // When the first page stays open, merge new hits with the previous
+        // page. A sparse query's older hits may be millions of rows away.
+        const bool first=number==0&&r.page==0;
+        std::array<i64,pageSize> hits;
+        size_t added=0;
+        Query q(db.raw(),selection(r.group,true,true,true).c_str());
+        q.args(newest);
+        while(q.row()) {
+            --growth;
+            newest=q.num(0);
+            if(!matches(q,needle)) continue;
+            if(first) hits[added++%pageSize]=newest;
+            ++matched;
+            // Existing anchors move one place down the ordered results.
+            // Add a new one at the front only when a whole gap fills.
+            if(++prefix==stride*pageSize) {
+                compact();
+                if(prefix==stride*pageSize) {
+                    anchors.insert(anchors.begin(),newest);
+                    prefix=0;
+                }
+            }
         }
+        if(growth) return false;
+        if(added) {
+            const auto count=std::min(added,hits.size());
+            ids.resize(std::min(ids.size(),hits.size()-count));
+            ids.insert(ids.begin(),count,0);
+            for(size_t i=0;i<count;++i) ids[i]=hits[(added-i-1)%hits.size()];
+        }
+        return true;
+    }
+
+    void load(DB& db,const Request& r,const Totals& totals,bool rebuild,i64 edits) {
         const auto count=totals.counts[r.group];
-        number=count?std::min(r.page,(count-1)/pageSize):0;
-        if(!count) return;
+        const auto growth=count-population;
+        population=count;
+        const auto target=count?std::min(r.page,(count-1)/pageSize):0;
         if(r.search.empty()) {
+            const bool next=!rebuild&&!ids.empty()&&target==number+1;
+            const bool prev=!rebuild&&!ids.empty()&&target==number-1;
+            const auto cursor=next?ids.back():prev?ids.front():0;
+            number=target;
+            ids.clear();
             matched=count;
-            // Walk from the nearest end, including a partial last page.
+            if(!count) return;
+            // Seek from the current page for adjacent navigation. Only
+            // arbitrary jumps need an offset from the nearer end.
             const auto offset=number*pageSize,limit=std::min(pageSize,count-offset);
             const auto tail=count-offset-limit;
-            const bool reverse=tail<offset;
-            Query q(db.raw(),(selection(r.group,false,reverse)+" LIMIT ? OFFSET ?").c_str());
-            q.args(limit,reverse?tail:offset);
+            const bool reverse=prev||(!next&&tail<offset);
+            const auto sql=selection(r.group,false,reverse,next||prev)+
+                           (next||prev?" LIMIT ?":" LIMIT ? OFFSET ?");
+            Query q(db.raw(),sql.c_str());
+            if(next||prev) q.args(cursor,limit);
+            else q.args(limit,reverse?tail:offset);
             while(q.row()) ids.push_back(q.num(0));
             if(reverse) std::reverse(ids.begin(),ids.end());
             return;
         }
-        // Count literal filename/host matches only on a new search or when
-        // membership changes. Page navigation seeks to the nearest bookmark.
         const auto needle=lower(r.search);
+        if(rebuild&&growth>0&&growth==edits) {
+            const auto before=matched;
+            if(extend(db,r,needle,growth)) {
+                rebuild=false;
+                if(r.page==number&&(matched==before||number==0)) return;
+            }
+        }
+        ids.clear();
+        number=target;
+        if(rebuild) {
+            anchors.clear();
+            stride=1;
+            prefix=matched=newest=0;
+        }
+        if(!count) return;
         Query q(db.raw(),selection(r.group,true,false,!rebuild).c_str());
         i64 index=0;
         if(!rebuild) {
             number=matched?std::min(number,(matched-1)/pageSize):0;
             if(!matched) return;
-            const auto anchor=number/stride;
-            index=anchor*stride*pageSize;
-            q.args(anchors.at(size_t(anchor)));
+            if(number*pageSize<prefix) q.args(std::numeric_limits<i64>::max());
+            else {
+                const auto gap=stride*pageSize;
+                const auto anchor=(number*pageSize-prefix)/gap;
+                index=prefix+anchor*gap;
+                q.args(anchors.at(size_t(anchor)));
+            }
         }
         while(q.row()) {
-            auto path=q.text(1);
-            if(lower(path.substr(path.find_last_of("\\/")+1)).find(needle)==wstring::npos&&
-               lower(q.text(2)).find(needle)==wstring::npos) continue;
-            if(rebuild&&index%pageSize==0) remember(index/pageSize,q.num(0));
+            if(rebuild&&!newest) newest=q.num(0);
+            if(!matches(q,needle)) continue;
+            if(rebuild&&index%(pageSize*stride)==0) {
+                compact();
+                anchors.push_back(q.num(0));
+            }
             if(index/pageSize<=number) {
                 if(index%pageSize==0) ids.clear();
                 ids.push_back(q.num(0));
@@ -204,7 +313,7 @@ struct Page {
 
 struct Row {
     string id,json;
-    bool running=false;
+    bool changing=false;
 };
 
 string focusedTask(DB& db,const string& id) {
@@ -212,7 +321,7 @@ string focusedTask(DB& db,const string& id) {
     Query q(db.raw(),(taskSelect+"AND jobs.id=?").c_str());
     q.args(id);
     if(!q.row()) return "null";
-    auto json=taskJson(q);
+    auto json=taskJson(db,q);
     const auto size=q.num(5);
     if(size<=0||!q.num(9)||q.text(3)=="completed") return json;
     // Only the open inspector needs a range map. Do not read it for history.
@@ -245,14 +354,14 @@ struct View {
     std::vector<Row> rows;
 
     // Only rowids from the current snapshot enter this query. Between state
-    // changes and explicit edits, only running rows can change.
+    // changes and explicit edits, only downloads and probes can progress.
     string updateRows(DB& db,bool reload,bool& full) {
         if(rows.size()!=page.ids.size()) full=true;
         rows.resize(page.ids.size());
         std::vector<size_t> pending;
         string ids;
         for(size_t i=0;i<rows.size();++i) {
-            if(!reload&&!rows[i].running) continue;
+            if(!reload&&!rows[i].changing) continue;
             if(!ids.empty()) ids+=',';
             ids+=std::to_string(page.ids[i]);
             pending.push_back(i);
@@ -263,13 +372,13 @@ struct View {
         for(auto i:pending) {
             if(!q.row()) throw Error("Queue changed unexpectedly");
             auto& row=rows[i];
-            auto id=q.text(0),state=q.text(3),json=taskJson(q);
+            auto id=q.text(0),state=q.text(3),json=taskJson(db,q);
             if(row.id!=id) full=true;
             if(!full&&json!=row.json) {
                 if(!updates.empty()) updates+=',';
                 updates+=json;
             }
-            row={std::move(id),std::move(json),state=="running"};
+            row={std::move(id),std::move(json),state=="running"||state=="probing"};
         }
         return updates;
     }
@@ -277,7 +386,16 @@ struct View {
     string reply(DB& db,const string& line) {
         // Check before opening the snapshot. A racing commit can cost one
         // redundant check next time, never a missed update.
-        if(checkWorker) checkWorkerExit(db);
+        // A recovery writes on this same connection. PRAGMA data_version
+        // only tracks other connections, so invalidate both fast paths.
+        if(checkWorker) {
+            // Only the optional recovery write gets a short wait. Do not
+            // block the first frame on a live writer during an upgrade.
+            sqlite3_busy_timeout(db.raw(),25);
+            const bool recovered=checkWorkerExit(db);
+            sqlite3_busy_timeout(db.raw(),DB::busyTimeoutMs);
+            if(recovered) version.clear();
+        }
         auto stamp=db.scalar("PRAGMA data_version");
         const bool repeat=!lastLine.empty()&&lastLine==line;
         if(repeat&&!previous.force&&stamp==version) return unchanged;
@@ -297,8 +415,9 @@ struct View {
         Totals totals(db);
         checkWorker=totals.counts[Active]>0;
         const bool regroup=revision!=totals.revision[r.group];
-        const bool refresh=filter||r.force||(r.group==All?membership!=totals.membership:regroup);
-        if(refresh||turn) page.load(db,r,totals,refresh);
+        const auto edits=r.group==All?totals.membership-membership:totals.revision[r.group]-revision;
+        const bool refresh=filter||r.force||edits!=0;
+        if(refresh||turn) page.load(db,r,totals,refresh,filter||r.force?0:edits);
         auto changes=updateRows(db,refresh||turn||regroup||details!=totals.details,full);
         revision=totals.revision[r.group];
         membership=totals.membership;
@@ -308,7 +427,9 @@ struct View {
 
         version=std::move(stamp);
         previous=std::move(r);
-        string info="{\"ok\":true,\"counts\":[";
+        string info="{\"ok\":true,";
+        if(db.migrationPending()) info+="\"migrationPending\":true,";
+        info+="\"counts\":[";
         for(auto n:totals.counts) {
             if(info.back()!='[') info+=',';
             info+=std::to_string(n);
@@ -330,8 +451,10 @@ struct View {
 } // namespace
 
 int listing() {
-    DB db;
-    string out="{"+settings()+",\"tasks\":[";
+    DB db(DB::Inspect);
+    string out="{";
+    if(db.migrationPending()) out+="\"migrationPending\":true,";
+    out+=settings()+",\"tasks\":[";
     bool sent=false;
     i64 cursor=0;
     try {
@@ -345,7 +468,7 @@ int listing() {
                 if(sent) q.args(cursor);
                 while(q.row()) {
                     if(sent||out.back()!='[') out+=',';
-                    out+=taskJson(q);
+                    out+=taskJson(db,q);
                     if(out.size()>=64*KiB) {
                         cursor=q.num(21);
                         more=true;
@@ -372,7 +495,7 @@ int listing() {
 int view() {
     if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1)
         throw Error("Cannot open queue pipes");
-    DB db;
+    DB db(DB::Inspect);
     View state;
     for(;;) {
         string line,response;

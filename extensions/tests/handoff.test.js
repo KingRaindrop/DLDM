@@ -63,6 +63,63 @@ test('automatic pauses, verifies prepare, cancels, checks result, commits once',
   assert.equal(f.txs.size, 0);
 });
 
+test('only one concurrent download reserves the prompt, even before ping returns', async () => {
+  for (const mode of ['ask', 'auto']) {
+    const f = fixture();
+    f.settings.mode = mode;
+    if (mode === 'auto') f.item.finalUrl = 'http://cdn.example/a.zip';
+    const gate = Promise.withResolvers();
+    const host = f.api.host;
+    f.api.host = async message => { await host(message); await gate.promise; };
+    f.api.ask = async () => false;
+    const first = f.run();
+    const second = f.handoff.automatic({ ...f.item, id: 8 }, f.settings);
+    assert.deepEqual(f.calls, ['ping']);
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(f.calls, ['ping', 'pause', 'resume']);
+    await f.run();
+    assert.deepEqual(f.calls.slice(3), ['ping', 'pause', 'resume']);
+  }
+});
+
+test('prompt slot is freed after early exits, errors and changed state', async () => {
+  for (const reason of ['offline', 'completed', 'pause', 'store', 'ask', 'prepare', 'accepted']) {
+    const f = fixture();
+    f.settings.mode = 'ask';
+    const api = f.api;
+    const host = api.host, pause = api.downloads.pause, save = api.store.set;
+    const fail = async () => { throw Error(reason); };
+    if (reason === 'offline') api.host = fail;
+    if (reason === 'completed') api.lookup = async () => ({ ...f.item, state: 'complete' });
+    if (reason === 'pause') api.downloads.pause = fail;
+    if (reason === 'store') api.store.set = fail;
+    if (reason === 'ask') api.ask = fail;
+    if (reason === 'prepare') api.host = m => m.action === 'prepare' ? fail() : host(m);
+    await f.run();
+    api.host = host;
+    api.lookup = async () => ({ ...f.item });
+    api.downloads.pause = pause;
+    api.store.set = save;
+    api.ask = async () => false;
+    Object.assign(f.item, initial);
+    delete f.item.error;
+    f.calls.length = 0;
+    await f.run();
+    assert.deepEqual(f.calls, ['ping', 'pause', 'resume'], reason);
+  }
+});
+
+test('manual requests and prompt-free HTTPS rules are independent of a busy confirmation', async () => {
+  const f = fixture();
+  f.api.promptBusy = () => true;
+  await f.handoff.manual('http://cdn.example/a.zip');
+  assert.deepEqual(f.calls, ['prepare', 'commit']);
+  f.calls.length = 0;
+  await f.run();
+  assert.deepEqual(f.calls, ['ping', 'pause', 'prepare', 'cancel', 'commit']);
+});
+
 test('manual prepares exact wire shape without touching browser downloads', async () => {
   const f = fixture();
   f.api.ask = async (id, info) => {
@@ -193,6 +250,75 @@ test('ambiguous cancellation waits for user action instead of committing', async
   assert.equal(f.txs.size, 0);
 });
 
+test('revocation after cancel is issued preserves the prepared job for review', async () => {
+  for (const lostReply of [false, true]) {
+    const f = fixture();
+    f.api.downloads.cancel = async () => {
+      f.calls.push('cancel');
+      f.api.lookup = async () => { throw Error('revoked'); };
+      f.api.downloads = undefined;
+      if (lostReply) throw Error('lost reply');
+    };
+    await f.run();
+    const [tx] = f.txs.values();
+    assert.equal(tx.phase, 'uncertain');
+    await new Handoff(f.api).recover(tx);
+    assert.deepEqual(f.calls, ['ping', 'pause', 'prepare', 'cancel']);
+  }
+});
+
+test('before cancellation a revoked permission and a lost abort retry only the native abort', async () => {
+  const f = fixture();
+  const host = f.api.host;
+  f.api.host = async message => {
+    await host(message);
+    if (message.action === 'prepare') {
+      f.api.lookup = async () => { throw Error('revoked'); };
+      f.api.hasDownloads = async () => false;
+    }
+    if (message.action === 'abort') throw Error('lost reply');
+  };
+  await f.run();
+  const [tx] = f.txs.values();
+  assert.equal(tx.phase, 'aborting');
+  assert.equal(tx.attempts, 1);
+  f.api.host = host;
+  f.api.hasDownloads = async () => true;
+  f.api.lookup = async () => ({ ...f.item });
+  await new Handoff(f.api).recover(tx);
+  assert.equal(f.item.paused, true);
+  assert.deepEqual(f.calls, ['ping', 'pause', 'prepare', 'abort', 'abort']);
+  assert.equal(f.messages.at(-1).id, tx.id);
+  const [reminder] = f.txs.values();
+  assert.equal(reminder.phase, 'browser');
+  assert.equal(reminder.resumeInBrowser, true);
+  await new Handoff(f.api).recover(reminder, 'forget');
+  assert.equal(f.txs.size, 0);
+  assert.equal(f.messages.length, 4);
+});
+
+test('a failed browser resume does not block native abort or repeat a successful abort', async () => {
+  const f = fixture();
+  const host = f.api.host;
+  f.api.host = async message => {
+    await host(message);
+    if (message.action === 'prepare') throw Error('timeout');
+  };
+  const resume = f.api.downloads.resume;
+  f.api.downloads.resume = async () => { throw Error('busy'); };
+  await f.run();
+  const [tx] = f.txs.values();
+  assert.equal(tx.phase, 'browser');
+  assert.equal(tx.resumeInBrowser, true);
+  assert.equal(f.item.paused, true);
+  assert.deepEqual(f.calls, ['ping', 'pause', 'prepare', 'abort']);
+  f.api.downloads.resume = resume;
+  await new Handoff(f.api).recover(tx);
+  assert.equal(f.item.paused, true);
+  assert.deepEqual(f.calls, ['ping', 'pause', 'prepare', 'abort']);
+  assert.equal(f.txs.size, 1);
+});
+
 test('lost commit reply after cancellation is retried with same id across restart', async () => {
   const f = fixture();
   const host = f.api.host;
@@ -210,13 +336,15 @@ test('lost commit reply after cancellation is retried with same id across restar
   assert.equal(f.txs.size, 0);
 });
 
-test('restart after pausing resumes only a confirmed owned pause', async () => {
+test('a restart cannot infer ownership from the saved phase or retry count', async () => {
   const f = fixture();
   f.item.paused = true;
   await f.handoff.recover({ id: 'one', phase: 'pausing', browserId: 7 });
   assert.deepEqual(f.calls, []);
   await f.handoff.recover({ id: 'two', phase: 'preparing', browserId: 7 });
-  assert.deepEqual(f.calls, ['resume', 'abort']);
+  assert.deepEqual(f.calls, ['abort']);
+  assert.equal(f.item.paused, true);
+  assert.equal(f.txs.get(transactionKey('two')).phase, 'browser');
 });
 
 test('A06 retries a lost abort without resuming a second, independent browser pause', async () => {

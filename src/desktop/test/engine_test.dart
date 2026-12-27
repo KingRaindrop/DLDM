@@ -53,27 +53,98 @@ CliEngine mockEngine({
 
 void main() {
   final zh = lookupAppLocalizations(const Locale('zh'));
-  test('guarded pause reconfirms replacements even if the count is unchanged', () async {
-    final calls = <String>[];
-    final engine = mockEngine(run: (_, args, _) async {
-      calls.add(args.join(' '));
-      if (args.first == 'view') return reply({'ok': true, 'tasks': []});
-      return reply({
-        'ok': true,
-        'confirmPause': [args.length == 2 ? 'first' : 'different'],
-      });
-    });
-    var prompts = 0;
-    final snapshot = await engine.refresh([
-      ['pause-all'],
-    ], null, QueueView(confirmPause: (count) async {
-      expect(count, 1);
-      return ++prompts == 1;
-    }));
-    expect(prompts, 2);
-    expect(calls, ['pause-all --guarded', 'pause-all --guarded first', 'view']);
-    expect(snapshot.failure, isNull);
+  test('verification is distinct from saved progress and only shown while probing', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    const data = {
+      'id': 'a',
+      'name': 'sample',
+      'state': 'probing',
+      'size': 32768,
+      'done': 8192,
+      'checked': 2048,
+      'checkTotal': 8192,
+    };
+    final task = DownloadTask.fromJson(data);
+    expect(task.localizedStatus(zh), '核验中 25%');
+    expect(task.localizedStatus(en), 'Verifying 25%');
+    expect(task.verificationProgress, 0.25);
+    expect(task.done, 8192);
+    expect(task.speed, 0);
+    expect(task.action, 'pause');
+    final waiting = DownloadTask.fromJson({...data, 'checkTotal': 0});
+    expect(waiting.localizedStatus(en), en.statusConnecting);
+    final paused = DownloadTask.fromJson({...data, 'state': 'paused'});
+    expect(paused.verifying, isFalse);
+    expect(paused.localizedStatus(zh), zh.statusPaused);
   });
+
+  test('waiting for a download slot is an active status', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    for (final state in ['probing', 'running']) {
+      final task = DownloadTask.fromJson({
+        'id': 'waiting',
+        'name': 'sample',
+        'state': state,
+        'checkTotal': 1024,
+        'error': 'Waiting for a download slot',
+      });
+      expect(task.localizedStatus(zh), '等待下载名额');
+      expect(task.localizedStatus(en), 'Waiting for a download slot');
+      expect(task.failure, isNull);
+      expect(task.action, 'pause');
+    }
+  });
+
+  test('a partial history cleanup reports the committed count', () async {
+    final engine = mockEngine(
+      run: (_, args, _) async {
+        if (args.first == 'view') return reply({'ok': true, 'tasks': []});
+        return reply({'ok': false, 'error': 'I/O failure', 'changed': 4096}, code: 1);
+      },
+    );
+    final state = await engine.refresh([
+      ['clear-all'],
+    ]);
+    expect(state.localizedError(zh), contains('4096'));
+    expect(state.localizedError(lookupAppLocalizations(const Locale('en'))),
+        contains('Cleared 4096 records'));
+  });
+  test(
+    'guarded pause reconfirms replacements even if the count is unchanged',
+    () async {
+      final calls = <String>[];
+      final engine = mockEngine(
+        run: (_, args, _) async {
+          calls.add(args.join(' '));
+          if (args.first == 'view') return reply({'ok': true, 'tasks': []});
+          return reply({
+            'ok': true,
+            'confirmPause': [args.length == 2 ? 'first' : 'different'],
+          });
+        },
+      );
+      var prompts = 0;
+      final snapshot = await engine.refresh(
+        [
+          ['pause-all'],
+        ],
+        null,
+        QueueView(
+          confirmPause: (count) async {
+            expect(count, 1);
+            return ++prompts == 1;
+          },
+        ),
+      );
+      expect(prompts, 2);
+      expect(calls, [
+        'pause-all --guarded',
+        'pause-all --guarded first',
+        'view',
+      ]);
+      expect(snapshot.failure, isNull);
+    },
+  );
   test('idle metadata check notices external WAL and database changes without re-opening SQLite', () async {
     final root = await Directory.systemTemp.createTemp('dldm-idle-');
     addTearDown(() => root.delete(recursive: true));
@@ -124,6 +195,16 @@ void main() {
     });
     expect(noCheckpoint.canReplaceLink, isFalse);
     expect(noCheckpoint.action, 'retry');
+    final conflict = DownloadTask.fromJson({
+      ...task,
+      'done': 200,
+      'hasCheckpoint': false,
+      'canRepublish': true,
+    });
+    expect(conflict.canRepublish, isTrue);
+    expect(conflict.canReplaceLink, isFalse);
+    expect(conflict.action, 'resume');
+    expect(noCheckpoint.canRepublish, isFalse);
     for (final bad in [
       [
         [0, -1, 200],
@@ -146,6 +227,53 @@ void main() {
       expect(DownloadTask.fromJson({...task, 'ranges': bad}).ranges, isEmpty);
     }
   });
+
+  test(
+    'conditional limit failures are localized after reloading the queue',
+    () async {
+      final engine = mockEngine(
+        run: (_, args, _) async {
+          if (args.first == 'view') return reply({'ok': true, 'tasks': []});
+          expect(args, ['limit', 'x', '24', '--if-rate', '12']);
+          return reply({
+            'ok': false,
+            'error': 'Rate changed. Refresh and try again.',
+          }, code: 1);
+        },
+      );
+      final snapshot = await engine.refresh([
+        ['limit', 'x', '24', '--if-rate', '12'],
+      ]);
+      expect(snapshot.localizedError(zh), zh.errorRateChanged);
+      final en = lookupAppLocalizations(const Locale('en'));
+      expect(snapshot.localizedError(en), en.errorRateChanged);
+    },
+  );
+
+  testWidgets(
+    'long link checks and batched cleanup have dedicated time budgets',
+    (tester) async {
+      final engine = mockEngine(
+        run: (_, args, _) async {
+          if (args.first == 'view') return reply({'ok': true, 'tasks': []});
+          await Future<void>.delayed(
+            args.first == 'relink'
+                ? const Duration(seconds: 4100)
+                : const Duration(minutes: 4),
+          );
+          return reply({'ok': true});
+        },
+      );
+      final relink = engine.relink('x', 'https://example.org/renewed');
+      final clear = engine.refresh([
+        ['clear-all'],
+      ]);
+      await tester.pump(const Duration(minutes: 4));
+      expect((await clear).failure, isNull);
+      await tester.pump(const Duration(seconds: 4100));
+      expect(await relink, isNull);
+    },
+  );
 
   test(
     'replacement links use stdin and errors expose no credentials',
@@ -297,12 +425,12 @@ void main() {
   );
 
   test(
-    'commands preserve each argument and parse UTF-8 transfer metrics',
+    'add pipes the signed link, preserves options and parses UTF-8 metrics',
     () async {
       const exe = r'E:\下载工具\dldm.exe';
       const args = [
         'add',
-        'https://example.org/file?token=test&a=1',
+        'https://example.org/文件?token=test&a=1',
         '--dir',
         'E:\\文 件\\',
         '--name',
@@ -313,7 +441,11 @@ void main() {
         executable: exe,
         run: (path, argv, input) async {
           expect(path, exe);
-          expect(input, isNull);
+          if (argv.first == 'add') {
+            expect(utf8.decode(input!), '${args[1]}\n');
+          } else {
+            expect(input, isNull);
+          }
           calls.add(argv);
           if (argv.first == 'add') return reply({'ok': true, 'id': '1'});
           return reply({
@@ -350,7 +482,7 @@ void main() {
       );
       final data = await engine.refresh([args]);
       expect(calls, [
-        args,
+        ['add', '--url-stdin', ...args.skip(2)],
         ['view'],
       ]);
       expect(data.localizedError(zh), isEmpty);
@@ -376,8 +508,25 @@ void main() {
     },
   );
 
+  test('invalid add links cannot insert a second line on stdin', () async {
+    final calls = <List<String>>[];
+    final engine = mockEngine(
+      run: (_, args, _) async {
+        calls.add(args);
+        return reply({'ok': true, 'tasks': []});
+      },
+    );
+    for (final link in ['', 'a\n{}', 'a\rb', 'a\x00b']) {
+      final snapshot = await engine.refresh([
+        ['add', link],
+      ]);
+      expect(snapshot.localizedError(zh), zh.errorUrl);
+    }
+    expect(calls, List.filled(4, ['view']));
+  });
+
   test(
-    'SOCKS5 JSON stays on stdin and only accompanies the selected add',
+    'SOCKS5 JSON follows the link on stdin only for the selected add',
     () async {
       const settings = Socks5Proxy(
         host: 'proxy.example.org',
@@ -385,7 +534,8 @@ void main() {
         username: '示例 & 用户',
         password: '私密 "abc" & 123',
       );
-      const add = ['add', 'https://files.example.org/a.bin', '--segments', '4'];
+      const url = 'https://files.example.org/a.bin?token=private';
+      const add = ['add', url, '--segments', '4'];
       final args = <List<String>>[];
       final inputs = <List<int>?>[];
       final engine = mockEngine(
@@ -413,23 +563,28 @@ void main() {
       ]);
       await engine.refresh([add]);
       expect(args, [
-        [...add, '--socks5-stdin'],
+        ['add', '--url-stdin', '--segments', '4', '--socks5-stdin'],
         ['view'],
         ['resume', '1'],
         ['view'],
-        add,
+        ['add', '--url-stdin', '--segments', '4'],
         ['view'],
       ]);
-      final line = utf8.decode(inputs.first!);
-      expect(line.split('\n'), hasLength(2));
-      expect(line.endsWith('\n'), isTrue);
-      expect(jsonDecode(line), {
+      final lines = utf8.decode(inputs.first!).split('\n');
+      expect(lines, [url, isNotEmpty, '']);
+      expect(jsonDecode(lines[1]), {
         'host': settings.host,
         'port': settings.port,
         'username': settings.username,
         'password': settings.password,
       });
-      expect(inputs.skip(1), everyElement(isNull));
+      expect(utf8.decode(inputs[4]!), '$url\n');
+      expect([
+        inputs[1],
+        inputs[2],
+        inputs[3],
+        inputs[5],
+      ], everyElement(isNull));
       expect(
         (await engine.refresh([add, add], settings)).localizedError(zh),
         isNotEmpty,

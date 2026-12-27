@@ -12,6 +12,21 @@ mode = None
 for number, line in enumerate(sys.stdin.buffer, 1):
     request = json.loads(line)
     mode = request.get('mode')
+    if mode == 'echo':
+        sys.stdout.buffer.write(json.dumps(dict(ok=True, query=request)).encode() + b'\n')
+        continue
+    if mode in ('same_split', 'same_bad_prefix'):
+        sys.stdout.buffer.write(b'{"ok":' if mode == 'same_split' else b'private')
+        time.sleep(.03)
+        sys.stdout.buffer.write(b'true,"same":true}\r\n' if mode == 'same_split'
+                                else b'{"ok":true,"same":true}\n')
+        continue
+    if mode == 'stable' and number == 2:
+        sys.stdout.buffer.write(b'{"ok":true,"same":true}\n')
+        continue
+    if mode == 'stable' and number == 3:
+        sys.stdout.buffer.write(b'{"ok":true,"same":false,"number":3}\n')
+        continue
     if mode == 'stderr':
         sys.stderr.buffer.write(b'private' * 32768)
     if mode == 'eof':
@@ -78,6 +93,78 @@ class _Fixture {
 
 void main() {
   group('ViewPipe', () {
+    test('a cached request changes with every view parameter', () async {
+      final fixture = _Fixture();
+      final pipe = fixture.open();
+      await pipe.request({});
+      final query = <String, Object>{
+        'mode': 'echo',
+        'group': 'all',
+        'page': 0,
+        'focus': '',
+        'search': '',
+        'force': false,
+      };
+      Future<void> verify() async {
+        expect((await pipe.request(query))['query'], query);
+        expect((await pipe.request(Map.of(query)))['query'], query);
+      }
+
+      await verify();
+      for (final change in <String, Object>{
+        'group': 'paused',
+        'page': 2,
+        'focus': 'abc',
+        'search': '🌐 下载\n文件',
+        'force': true,
+      }.entries) {
+        query[change.key] = change.value;
+        await verify();
+      }
+      final nested = [1];
+      query['extra'] = nested;
+      await verify();
+      nested.add(2);
+      await verify();
+      expect(fixture.processes, hasLength(1));
+    });
+
+    test('a split unchanged response still goes through framing', () async {
+      final pipe = _Fixture().open();
+      await pipe.request({});
+      expect(await pipe.request({'mode': 'same_split'}), {
+        'ok': true,
+        'same': true,
+      });
+    });
+
+    test(
+      'equal polls reach the reader and later changes are decoded',
+      () async {
+        final fixture = _Fixture();
+        final pipe = fixture.open();
+        final query = <String, Object>{
+          'mode': 'stable',
+          'force': false,
+          'search': '原始搜索',
+        };
+        expect((await pipe.request(query))['force'], isTrue);
+        expect(await pipe.request(query), {'ok': true, 'same': true});
+        expect(await pipe.request(query), {
+          'ok': true,
+          'same': false,
+          'number': 3,
+        });
+        final repeated = pipe.request(query);
+        query['search'] = '下一页';
+        expect((await repeated)['search'], '原始搜索');
+        expect((await pipe.request(query))['search'], '下一页');
+        query['force'] = true;
+        expect((await pipe.request(query))['force'], isTrue);
+        expect(fixture.processes, hasLength(1));
+      },
+    );
+
     test(
       'releases an idle reader via EOF and reloads on the next request',
       () async {
@@ -132,7 +219,14 @@ void main() {
       }
     });
 
-    for (final mode in ['bad', 'invalid_utf8', 'eof', 'large', 'hang']) {
+    for (final mode in [
+      'bad',
+      'invalid_utf8',
+      'same_bad_prefix',
+      'eof',
+      'large',
+      'hang',
+    ]) {
       test('reaps after $mode and forces a fresh view on recovery', () async {
         final fixture = _Fixture();
         final pipe = fixture.open(timeout: const Duration(seconds: 3));
@@ -143,7 +237,9 @@ void main() {
           failure,
           throwsA(switch (mode) {
             'hang' => isA<TimeoutException>(),
-            'bad' || 'invalid_utf8' => isA<FormatException>().having(
+            'bad' ||
+            'invalid_utf8' ||
+            'same_bad_prefix' => isA<FormatException>().having(
               (e) => e.toString(),
               'message',
               isNot(contains('private')),

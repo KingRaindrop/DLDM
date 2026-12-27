@@ -33,6 +33,8 @@ SAMPLES = {
     "/ranges.bin": DATA,
 }
 TAG = '"socks-fixture-v1"'
+SIGNED = "/signed/%2e%2e/file%2fname?sig=a%2fb%2b9+%20"
+SAMPLES[SIGNED] = DATA[100000:170017]
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -98,9 +100,9 @@ class Endpoint(BaseHTTPRequestHandler):
             return self.send_error(400)
         requested = self.headers.get("Range", "")
         self.server.requests.append((self.path, requested, self.tunnel))
-        if self.path == "/folder/start":
+        if self.path in ("/folder/start", "/folder/signed"):
             self.send_response(302)
-            self.send_header("Location", "../redirect.bin")
+            self.send_header("Location", "../redirect.bin" if self.path.endswith("/start") else ".." + SIGNED)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -298,6 +300,10 @@ def check(auth, anonymous, direct):
     assert task["name"] == "redirect.bin", task
     assert [(p, r) for p, r, _ in anonymous.requests[2:]] == [
         ("/folder/start", "bytes=0-0"), ("/redirect.bin", "bytes=0-0"), ("/redirect.bin", "bytes=0-70016")]
+    signed = cli("add", url + "/folder/signed", "--name", "signed.bin", settings=guest)["id"]
+    completed(signed, SAMPLES[SIGNED])
+    assert [(p, r) for p, r, _ in anonymous.requests[5:]] == [
+        ("/folder/signed", "bytes=0-0"), (SIGNED, "bytes=0-0"), (SIGNED, "bytes=0-70016")]
     stream = cli("add", url + "/stream.bin", settings=guest)["id"]
     task = completed(stream, SAMPLES["/stream.bin"], resumable=False)
     assert task["segments"] == 1 and task["peak"] == 1, task

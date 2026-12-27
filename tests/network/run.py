@@ -2,11 +2,13 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import ExitStack
+from email.utils import formatdate
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 from urllib.parse import unquote, urlsplit
 
 
@@ -31,6 +33,12 @@ class Files(BaseHTTPRequestHandler):
         if name == "move":
             status = 302
             headers.update({"Location": "/ok?x=a%2Bb+c%26d", "Set-Cookie": "foo=bar"})
+        elif name == "folder/signed":
+            status = 302
+            headers["Location"] = "../x%2fy?sig=A%2fb%2b9+%20#ignored"
+        elif name == "x/y" and self.path != "/x%2fy?sig=A%2fb%2b9+%20":
+            self.send_error(403)
+            return
         elif name in ("404", "429"):
             status = int(name)
         elif name in ("throttle", "two-delays", "bad-delay", "overflow-delay"):
@@ -38,6 +46,11 @@ class Files(BaseHTTPRequestHandler):
             headers["Retry-After"] = {
                 "overflow-delay": "9223372036854775809", "bad-delay": "8sec"
             }.get(name, "12")
+        elif name in ("date-future", "date-past", "date-huge", "date-invalid"):
+            status = 503
+            offset = {"date-future": 60, "date-past": -20, "date-huge": 300}.get(name, 0)
+            headers["Retry-After"] = (formatdate(time.time() + offset, usegmt=True) if offset
+                                      else "Wed, 31 Feb 2099 23:59:59 GMT")
         elif name == "busy" and self.headers.get("If-Range"):
             status = 503
             headers["Retry-After"] = "2"
@@ -70,6 +83,11 @@ class Files(BaseHTTPRequestHandler):
             if name == "name":
                 headers["Content-Disposition"] = (
                     "attachment; filename=old.txt; filename*=UTF-8'zh'%E6%96%87%E4%BB%B6%20+.txt")
+            elif name == "quoted-name":
+                headers["Content-Disposition"] = 'attachment; filename="report; draft.bin"; size=6'
+            elif name == "quoted-utf8":
+                headers["Content-Disposition"] = (
+                    "attachment; filename=\"old; name\"; filename*=UTF-8''report%3B%20final.bin")
             elif name == "weak":
                 headers["ETag"] = 'W/"v1"'
             elif name == "notag":

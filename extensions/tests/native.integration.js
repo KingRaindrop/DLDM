@@ -81,7 +81,9 @@ test('unregistered Native Messaging host • prepare / abort / commit / replay /
   assert.equal((await native(prepare)).state, 'ready');
   assert.deepEqual((await list()).tasks, []);
   assert.equal((await native({ action: 'abort', id })).ok, true);
-  assert.equal((await native({ action: 'commit', id })).ok, false);
+  const missing = await native({ action: 'commit', id });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'unknown_transaction');
 
   const records = new Map();
   const requests = [];

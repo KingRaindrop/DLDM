@@ -4,6 +4,12 @@ export const defaults = Object.freeze({
 
 export const listens = mode => mode === 'ask' || mode === 'auto';
 
+// storage.local has no compare-and-set. Both the options pages and the
+// worker's permission rollback must serialize their read/merge/write.
+export function withSettingsLock(action) {
+  return navigator.locks.request('dldm-settings', action);
+}
+
 function parseList(value, normalise) {
   return [...new Set(value.trim().toLowerCase().split(/[\s,，]+/).filter(Boolean).map(normalise))];
 }

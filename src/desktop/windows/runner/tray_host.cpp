@@ -7,6 +7,7 @@
 #include <string>
 #include "resource.h"
 #include "session_note.h"
+#include "tray_identity.h"
 
 namespace {
 constexpr UINT kCallback = WM_APP + 93;
@@ -17,6 +18,7 @@ constexpr unsigned kMaxRetries = 5;
 constexpr wchar_t kClass[] = L"DLDM_TRAY_WINDOW";
 UINT taskbar_created;
 HWND window;
+std::wstring queue_property;
 NOTIFYICONDATAW icon{};
 WINDOWPLACEMENT placement{};
 HANDLE original;
@@ -101,6 +103,10 @@ void Restore() {
     return;
   }
   if (restoring.hProcess) return;
+  // Never launch the old UI's inherited DLDM_HOME after it has started
+  // resolving to a different queue. This also covers a direct icon click.
+  if (!queue_property.empty() && queue_property != dldm::tray::queueProperty())
+    return FailedRestore();
   wchar_t path[MAX_PATH]{};
   auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
   if (!length || length >= MAX_PATH) return FailedRestore();
@@ -165,6 +171,15 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           break;
       }
       return 0;
+    case dldm::tray::kRequestRestore:
+      if (queue_property.empty() || queue_property != dldm::tray::queueProperty()) {
+        // The new process has the correct directory. Let it open its own UI
+        // and retire this stale icon after returning the negative reply.
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return FALSE;
+      }
+      // Return before process creation or any potentially modal error UI.
+      return PostMessageW(hwnd, kRestore, 0, 0) ? TRUE : FALSE;
     case kRestore:
       Restore();
       return 0;
@@ -176,6 +191,7 @@ LRESULT CALLBACK Procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     case WM_DESTROY:
+      if (!queue_property.empty()) RemovePropW(hwnd, queue_property.c_str());
       KillTimer(hwnd, kReRegister);
       if (registered) Shell_NotifyIconW(NIM_DELETE, &icon);
       registered = false;
@@ -231,6 +247,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
                          ? L"DLDM (custom queue)" : L"DLDM";
   window = CreateWindowW(kClass, title, WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
   if (!window) return 1;
+  queue_property = dldm::tray::queueProperty();
+  if (!queue_property.empty()) SetPropW(window, queue_property.c_str(), window);
   taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
   icon.cbSize = sizeof(icon);
   icon.hWnd = window;

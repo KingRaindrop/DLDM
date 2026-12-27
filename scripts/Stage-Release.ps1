@@ -3,7 +3,8 @@
 param(
     [Alias('StageRoot')][string]$Stage,
     [Alias('Source')][string]$Bundle,
-    [Alias('CrtDir')][string]$RuntimeSource
+    [Alias('CrtDir')][string]$RuntimeSource,
+    [ValidateSet(1,2)][int]$Layout = 2
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -18,28 +19,10 @@ $payload = Join-Path $Stage 'payload'
 $runtime = Join-Path $Stage 'runtime'
 $include = Join-Path $Stage 'directories.inc'
 
-$files = @(
-    'DldmDesktop.exe', 'DldmTray.exe', 'dldm.exe', 'flutter_windows.dll',
-    'data\app.so', 'data\icudtl.dat',
-    'data\flutter_assets\AssetManifest.bin',
-    'data\flutter_assets\FontManifest.json',
-    'data\flutter_assets\NativeAssetsManifest.json',
-    'data\flutter_assets\NOTICES.Z',
-    'data\flutter_assets\fonts\MaterialIcons-Regular.otf',
-    'data\flutter_assets\packages\material_ui\shaders\ink_sparkle.frag',
-    'data\flutter_assets\shaders\ink_sparkle.frag',
-    'data\flutter_assets\shaders\stretch_effect.frag',
-    'chromium\accent.js', 'chromium\confirm.html', 'chromium\confirm.js',
-    'chromium\handoff.js', 'chromium\i18n.js', 'chromium\manifest.json',
-    'chromium\options.html', 'chromium\options.js', 'chromium\rules.js',
-    'chromium\theme.css', 'chromium\worker.js',
-    'chromium\locales\en.js', 'chromium\locales\zh.js',
-    'chromium\_locales\en\messages.json',
-    'chromium\_locales\zh_CN\messages.json',
-    'chromium\_locales\zh_TW\messages.json',
-    'LICENSE\curl.txt', 'LICENSE\THIRD-PARTY-NOTICES.txt'
-)
-$crt = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+. "$PSScriptRoot\Package-Files.ps1"
+$members = Get-DldmPackageFiles -Layout $Layout
+$files = $members.payload
+$crt = $members.runtime
 $directories = @(
     foreach ($name in $files) {
         $parent = [IO.Path]::GetDirectoryName($name)
