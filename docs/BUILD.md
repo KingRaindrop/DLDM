@@ -56,14 +56,14 @@ Pop-Location
 
 ## 验证官方发行文件 · Verify
 
-将 v0.5.3 的安装程序、便携 ZIP、`DLDM-Test.cer`、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.p7s` 放在同一目录。在源码根目录运行下列命令，将 `-Folder` 指向该目录。该指纹属于自签测试证书，建议通过独立渠道确认。脚本不导入证书。
+将 v0.5.4 的安装程序、便携 ZIP、`DLDM-Test.cer`、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.p7s` 放在同一目录。在源码根目录运行下列命令，将 `-Folder` 指向该目录。该指纹属于自签测试证书，建议通过独立渠道确认。脚本不导入证书。
 
-Place the two v0.5.3 packages, public certificate, checksum list and detached signature together. Run the command from the source root, pointing `-Folder` to that directory. Confirm the self-signed certificate fingerprint independently. The script does not install certificates or change Windows trust settings.
+Place the two v0.5.4 packages, public certificate, checksum list and detached signature together. Run the command from the source root, pointing `-Folder` to that directory. Confirm the self-signed certificate fingerprint independently. The script does not install certificates or change Windows trust settings.
 
 ```powershell
 .\scripts\Verify-Release.ps1 -Folder .\release -CertificateSha256 'AA79DD7516B1E8886A20B5B31416A779115CFCEC856EA3C2B9C8AC5362527246'
 ```
 
-此签名清单仅覆盖原始的两个软件包。补充的源码和第三方声明单独提供。公开源码包含可移植的工具链查找逻辑，后续构建也会将补充许可装入程序目录。自行重建的文件哈希会与原签名版本不同。
+签名清单覆盖安装版和便携版。两个包均含第三方声明。发行页另列出源码压缩包和第三方声明文件的 SHA-256。自行构建的文件哈希可能与签名版本不同。
 
-The signed checksums cover the original two packages. The source archive and additional third-party notices are separate assets. This public tree adds portable toolchain discovery and includes additional notices in future builds. Rebuilt files will have different hashes from the signed release.
+The signed checksums cover the installer and portable archive. Both include the third-party notices. The release page lists separate SHA-256 digests for the source archive and the notices file. Locally rebuilt files may have different hashes from the signed release.

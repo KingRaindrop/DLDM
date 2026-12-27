@@ -1,4 +1,4 @@
-Direct Link Download Manager (DLDM) 0.5.3 | Third-party notices
+Direct Link Download Manager (DLDM) 0.5.4 | Third-party notices
 ===============================================================
 
 These notices apply to the named components, not to DLDM as a whole.
